@@ -1,0 +1,11 @@
+# Cloudflare Workers Static Assets 配置（纯前端静态站，无后端函数）
+# 发布后所有分析均在浏览器内完成，Workers 只负责托管静态文件。
+
+name = "seedling-analyzer"
+compatibility_date = "2026-12-10"
+
+# 静态资源目录：浏览器可直接访问 public/ 下的 index.html / js / lib
+[assets]
+directory = "./public"
+# 未命中路径返回 404（本站无 SPA 路由）
+not_found_handling = "404-page"

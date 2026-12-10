@@ -1,0 +1,366 @@
+/*
+ * 幼苗图像分析核心（前端 JS 版，移植自 analyzer.py）
+ * 依赖全局 cv（opencv.js）。纯浏览器运行，无后端。
+ */
+const Analyzer = (() => {
+
+  function defaultParams() {
+    return {
+      gray_thresh: 60,
+      close_kernel: 5,
+      min_area: 300,
+      min_height: 120,
+      leaf_sat_min: 45,
+      leaf_h_min: 18,
+      leaf_h_max: 40,
+      leaf_min_area: 15,
+      px_per_mm: 1.0,
+      split_x: -1,
+      show_measure: true,
+      // 标定：{mode:"points", p1:[x,y], p2:[x,y], real_mm:number}
+      //   或 {mode:"circle", circle_diameter_mm:number}
+      calib: null,
+    };
+  }
+
+  // —— 标定辅助 —— //
+  function pointsPxPerMm(p1, p2, realMm) {
+    if (!realMm || realMm <= 0) return null;
+    const d = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+    if (d <= 0) return null;
+    return d / realMm;
+  }
+
+  function detectCircle(grayMat, minR = 10, maxR = 300) {
+    const blur = new cv.Mat();
+    cv.medianBlur(grayMat, blur, 5);
+    const circles = new cv.Mat();
+    cv.HoughCircles(blur, circles, cv.HOUGH_GRADIENT, 1.2, 60,
+      80, 28, minR, maxR);
+    let out = null;
+    if (!circles.empty()) {
+      const n = circles.cols;
+      let best = -1, bestR = -1;
+      for (let i = 0; i < n; i++) {
+        const r = circles.data32F[i * 3 + 2];
+        if (r > bestR) { bestR = r; best = i; }
+      }
+      out = {
+        cx: Math.round(circles.data32F[best * 3]),
+        cy: Math.round(circles.data32F[best * 3 + 1]),
+        r: Math.round(bestR),
+      };
+    }
+    blur.delete(); circles.delete();
+    return out;
+  }
+
+  function applyCalibration(src, gray, p) {
+    const info = {
+      method: "默认(像素)", px_per_mm: p.px_per_mm, detail: "未标定，结果为像素相对值", circle: null,
+    };
+    const calib = p.calib;
+    if (!calib) return info;
+
+    if (calib.mode === "points") {
+      const ppm = pointsPxPerMm(calib.p1, calib.p2, Number(calib.real_mm) || 0);
+      if (ppm) {
+        p.px_per_mm = ppm;
+        const dist = Math.hypot(calib.p2[0] - calib.p1[0], calib.p2[1] - calib.p1[1]);
+        info.method = "两点标定";
+        info.px_per_mm = ppm;
+        info.detail = `参考线 ${dist.toFixed(1)}px / ${calib.real_mm}mm`;
+        info.p1 = calib.p1; info.p2 = calib.p2;
+      }
+    } else if (calib.mode === "circle") {
+      const c = detectCircle(gray);
+      if (c) {
+        const dia = 2 * c.r;
+        const diaMm = Number(calib.circle_diameter_mm) || 25.0;
+        p.px_per_mm = dia / diaMm;
+        info.method = "硬币自动标定";
+        info.px_per_mm = p.px_per_mm;
+        info.detail = `检测到圆直径 ${dia}px / ${diaMm}mm`;
+        info.circle = c;
+      } else {
+        info.detail = "未检测到圆形参照物，已回退像素单位";
+      }
+    }
+    return info;
+  }
+
+  // 从 <img> 载入 BGR Mat（imread 返回 RGBA 四通道，统一转 3 通道 BGR）
+  function imageToMat(imgEl) {
+    const src = cv.imread(imgEl);
+    if (src.channels() === 4) {
+      const bgr = new cv.Mat();
+      cv.cvtColor(src, bgr, cv.COLOR_RGBA2BGR);
+      src.delete();
+      return bgr;
+    }
+    return src;
+  }
+
+  // —— 主流程 —— //
+  function analyze(imgEl, params) {
+    const p = Object.assign(defaultParams(), params || {});
+    const src = imageToMat(imgEl);
+    const h = src.rows, w = src.cols;
+
+    const gray = new cv.Mat(), hsv = new cv.Mat();
+    cv.cvtColor(src, gray, cv.COLOR_BGR2GRAY);
+    cv.cvtColor(src, hsv, cv.COLOR_BGR2HSV);
+
+    const calibInfo = applyCalibration(src, gray, p);
+
+    // 前景掩码
+    const fg = cv.Mat.zeros(h, w, cv.CV_8U);
+    for (let i = 0; i < gray.data.length; i++) {
+      fg.data[i] = gray.data[i] >= p.gray_thresh ? 255 : 0;
+    }
+    const ks = Math.max(3, p.close_kernel | 0);
+    const k = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(ks, ks));
+    const anchor = new cv.Point(-1, -1);
+    cv.morphologyEx(fg, fg, cv.MORPH_CLOSE, k, anchor, 2);
+    cv.morphologyEx(fg, fg, cv.MORPH_OPEN, k, anchor, 1);
+
+    // 连通域
+    const labels = new cv.Mat(), stats = new cv.Mat(), cent = new cv.Mat();
+    cv.connectedComponentsWithStats(fg, labels, stats, cent, 8, cv.CV_32S);
+
+    const hsvCh = new cv.MatVector();
+    cv.split(hsv, hsvCh);
+
+    const splitX = p.split_x > 0 ? p.split_x : w / 2;
+    const ppm = p.px_per_mm;
+    const plants = [];
+
+    for (let i = 1; i < stats.rows; i++) {
+      const x = stats.data32S[i * 5 + 0];
+      const y = stats.data32S[i * 5 + 1];
+      const bw = stats.data32S[i * 5 + 2];
+      const bh = stats.data32S[i * 5 + 3];
+      const area = stats.data32S[i * 5 + 4];
+      if (area < p.min_area || bh < p.min_height) continue;
+
+      // 该株 bbox 内像素
+      const leaf = new Uint8Array(bw * bh);
+      let leafCountPx = 0, rootCountPx = 0;
+      let leafTop = -1, rootTip = -1, stemBase = -1;
+      const rootCols = new Map(); // x -> [y]
+
+      for (let yy = 0; yy < bh; yy++) {
+        for (let xx = 0; xx < bw; xx++) {
+          const gx = x + xx, gy = y + yy;
+          const idx = gy * w + gx;
+          if (labels.data32S[idx] !== i) continue;
+          const H = hsvCh.get(0).data[idx], S = hsvCh.get(1).data[idx];
+          const isLeaf = S >= p.leaf_sat_min && H >= p.leaf_h_min && H <= p.leaf_h_max;
+          if (isLeaf) {
+            leaf[yy * bw + xx] = 1; leafCountPx++;
+            if (leafTop < 0 || gy < leafTop) leafTop = gy;
+            if (stemBase < 0 || gy > stemBase) stemBase = gy;
+          } else {
+            rootCountPx++;
+            if (rootTip < 0 || gy > rootTip) rootTip = gy;
+            if (!rootCols.has(gx)) rootCols.set(gx, []);
+            rootCols.get(gx).push(gy);
+          }
+        }
+      }
+
+      // 子叶数（leaf 小连通域）
+      const leafMat = cv.Mat.zeros(bh, bw, cv.CV_8U);
+      for (let yy = 0; yy < bh; yy++)
+        for (let xx = 0; xx < bw; xx++)
+          if (leaf[yy * bw + xx]) leafMat.data[yy * bw + xx] = 255;
+      const lc = leafComponentCount(leafMat, p.leaf_min_area);
+
+      // 主根长（中轴折线）
+      const rootLen = rootLength(rootCols);
+
+      leafMat.delete();
+
+      const leafTopY = leafTop < 0 ? y : leafTop;
+      const rootTipY = rootTip < 0 ? y + bh - 1 : rootTip;
+      const heightPx = Math.max(0, rootTipY - leafTopY);
+      const cx = cent.data64F[i * 2];
+      const group = cx < splitX ? "L" : "R";
+
+      plants.push({
+        id: 0, group, cx,
+        bbox: [x, y, bw, bh],
+        leaf_area_px: leafCountPx,
+        root_area_px: rootCountPx,
+        leaf_count: lc,
+        height_px: +heightPx.toFixed(1),
+        root_length_px: +rootLen.toFixed(1),
+        leaf_top_y: leafTopY, root_tip_y: rootTipY,
+        stem_base_y: stemBase < 0 ? y + bh / 2 : stemBase,
+        leaf_area_mm2: +(leafCountPx / ppm ** 2).toFixed(2),
+        root_area_mm2: +(rootCountPx / ppm ** 2).toFixed(2),
+        height_mm: +(heightPx / ppm).toFixed(2),
+        root_length_mm: +(rootLen / ppm).toFixed(2),
+      });
+    }
+
+    plants.sort((a, b) => a.cx - b.cx);
+    plants.forEach((pl, idx) => (pl.id = idx + 1));
+
+    const summary = summarize(plants, p);
+    const annotated = drawAnnotations(src, plants, p, calibInfo);
+    const report = generateReport(
+      { summary }, p,
+      p.cond_l || "对照组", p.cond_r || "处理组",
+    );
+
+    // 释放中间件
+    gray.delete(); hsv.delete(); fg.delete(); labels.delete(); stats.delete(); cent.delete();
+    for (let c = 0; c < hsvCh.size(); c++) hsvCh.get(c).delete();
+    hsvCh.delete(); k.delete();
+
+    return {
+      plants, summary,
+      report,
+      annotated,
+      image_size: [w, h],
+      params: p,
+      calibration: calibInfo,
+    };
+  }
+
+  function leafComponentCount(leafMat, minArea) {
+    const l = new cv.Mat(), st = new cv.Mat(), ce = new cv.Mat();
+    cv.connectedComponentsWithStats(leafMat, l, st, ce, 8, cv.CV_32S);
+    let cnt = 0;
+    for (let i = 1; i < st.rows; i++) {
+      if (st.data32S[i * 5 + 4] >= minArea) cnt++;
+    }
+    l.delete(); st.delete(); ce.delete();
+    return cnt;
+  }
+
+  function rootLength(colsMap) {
+    if (colsMap.size === 0) return 0;
+    const pts = [...colsMap.entries()]
+      .map(([x, ys]) => [x, median(ys)])
+      .sort((a, b) => a[0] - b[0]);
+    if (pts.length === 1) return 0;
+    let len = 0;
+    for (let i = 1; i < pts.length; i++) {
+      len += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    }
+    return len;
+  }
+
+  function median(arr) {
+    const s = [...arr].sort((a, b) => a - b);
+    const m = s.length >> 1;
+    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+  }
+
+  function summarize(plants, p) {
+    const ppm = p.px_per_mm;
+    const metrics = ["root_length_px", "height_px", "leaf_area_px", "root_area_px"];
+    function agg(g) {
+      if (!g.length) return { count: 0 };
+      const out = { count: g.length };
+      metrics.forEach(m => {
+        const vals = g.map(pl => pl[m]);
+        out[m] = +(vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1);
+        out[m + "_std"] = +(Math.sqrt(vals.reduce((a, b) => a + b * b, 0) / vals.length - out[m] ** 2)).toFixed(1);
+      });
+      out.root_length_mm = +(out.root_length_px / ppm).toFixed(2);
+      out.height_mm = +(out.height_px / ppm).toFixed(2);
+      out.leaf_area_mm2 = +(out.leaf_area_px / ppm ** 2).toFixed(2);
+      out.root_area_mm2 = +(out.root_area_px / ppm ** 2).toFixed(2);
+      out.mean_leaf_count = +(g.reduce((a, b) => a + b.leaf_count, 0) / g.length).toFixed(2);
+      return out;
+    }
+    const L = plants.filter(pl => pl.group === "L");
+    const R = plants.filter(pl => pl.group === "R");
+    return { L: agg(L), R: agg(R), ALL: agg(plants) };
+  }
+
+  function drawAnnotations(src, plants, p, calib) {
+    const canvas = src.clone();
+    const W = canvas.cols, H = canvas.rows;
+    const colors = { L: [255, 150, 0, 255], R: [0, 165, 255, 255] }; // BGR + alpha
+    const clampI = (v, lo, hi) => Math.round(Math.min(hi, Math.max(lo, Number.isFinite(v) ? v : lo)));
+    plants.forEach(pl => {
+      const [x0, y0, bw, bh] = pl.bbox;
+      const c = colors[pl.group];
+      const x1 = clampI(x0, 0, W - 1), y1 = clampI(y0, 0, H - 1);
+      const x2 = clampI(x0 + bw, 0, W - 1), y2 = clampI(y0 + bh, 0, H - 1);
+      cv.rectangle(canvas, new cv.Point(x1, y1), new cv.Point(x2, y2), c, 2);
+      cv.putText(canvas, `#${pl.id} ${pl.group}`, new cv.Point(x1, Math.max(18, y1 - 6)),
+        cv.FONT_HERSHEY_SIMPLEX, 0.5, c, 1, cv.LINE_AA);
+      if (p.show_measure) {
+        const cx = clampI(pl.cx, 0, W - 1);
+        const yt = clampI(pl.leaf_top_y, 0, H - 1);
+        const yb = clampI(pl.root_tip_y, 0, H - 1);
+        cv.rectangle(canvas, new cv.Point(cx, yt), new cv.Point(cx, yb), [0, 255, 0, 255], 1);
+        const txt = `H ${pl.height_px.toFixed(0)}px  Root ${pl.root_length_px.toFixed(0)}px`;
+        cv.putText(canvas, txt, new cv.Point(x1, clampI(y2 + 16, 18, H - 1)),
+          cv.FONT_HERSHEY_SIMPLEX, 0.4, [230, 230, 230, 255], 1, cv.LINE_AA);
+      }
+    });
+    // 标定参考线（用细矩形代替 line，规避绑定兼容问题）
+    if (calib && calib.p1 && calib.p2) {
+      const a = calib.p1, b = calib.p2;
+      cv.rectangle(canvas,
+        new cv.Point(clampI(a[0], 0, W - 1), clampI(a[1], 0, H - 1)),
+        new cv.Point(clampI(b[0], 0, W - 1), clampI(b[1], 0, H - 1)),
+        [0, 255, 255, 255], 3);
+    }
+    if (calib && calib.circle) {
+      const c = calib.circle;
+      cv.circle(canvas, new cv.Point(clampI(c.cx, 0, W - 1), clampI(c.cy, 0, H - 1)),
+        clampI(c.r, 1, Math.min(W, H) / 2), [0, 255, 255, 255], 3);
+    }
+    return canvas;
+  }
+
+  function generateReport(result, p, condL = "对照组", condR = "处理组") {
+    const s = result.summary;
+    if (s.ALL.count === 0) return "未检测到幼苗，请调整前景阈值或最小面积后重试。";
+    const L = s.L, R = s.R;
+    const lines = [];
+    lines.push("【幼苗发芽观察记录】");
+    lines.push(`共检测到 ${s.ALL.count} 株幼苗（左组 ${L.count || 0} 株 / 右组 ${R.count || 0} 株）。`);
+
+    function cmp(metric, name, unit = "px") {
+      if (!(metric in L) || !(metric in R)) return;
+      const a = L[metric], b = R[metric];
+      if (!a) return;
+      const diff = (b - a) / a * 100;
+      const dir = diff > 0 ? "长于" : "短于";
+      lines.push(`· 平均${name}：${condL} ${a.toFixed(1)}${unit}，${condR} ${b.toFixed(1)}${unit}，${condR} ${dir}${condL} ${Math.abs(diff).toFixed(1)}%。`);
+    }
+    cmp("root_length_px", "主根长");
+    cmp("height_px", "株高");
+    cmp("leaf_area_px", "叶面积");
+    cmp("root_area_px", "根面积");
+    if (L.mean_leaf_count && R.mean_leaf_count) {
+      lines.push(`· 平均叶块数：${condL} ${L.mean_leaf_count.toFixed(2)}，${condR} ${R.mean_leaf_count.toFixed(2)}。`);
+    }
+
+    const judge = ["height_px", "leaf_area_px", "root_area_px", "root_length_px"];
+    let winR = 0, winL = 0;
+    judge.forEach(m => {
+      if (!(m in L) || !(m in R)) return;
+      if (R[m] > L[m] * 1.05) winR++;
+      else if (L[m] > R[m] * 1.05) winL++;
+    });
+    let concl;
+    if (winR >= 3) concl = `综合多项指标，${condR}整体长势优于${condL}。`;
+    else if (winL >= 3) concl = `综合多项指标，${condL}整体长势优于${condR}。`;
+    else if (winR > winL) concl = `${condR}部分指标略优，但两组总体差异不大。`;
+    else if (winL > winR) concl = `${condL}部分指标略优，但两组总体差异不大。`;
+    else concl = "两组长势相近，差异不明显。";
+    lines.push("结论：" + concl);
+    return lines.join("\n");
+  }
+
+  return { defaultParams, analyze, generateReport };
+})();

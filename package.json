@@ -1,0 +1,10 @@
+{
+  "name": "seedling-analyzer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "纯前端幼苗图像分析工具（OpenCV WASM + SheetJS），托管于 Cloudflare Workers Static Assets",
+  "scripts": {
+    "dev": "npx wrangler dev",
+    "deploy": "npx wrangler deploy"
+  }
+}

@@ -80,8 +80,7 @@ function schedule() {
 }
 
 // —— 图片载入 —— //
-$("pickBtn").onclick = () => $("file").click();
-$("file").onchange = e => {
+const loadFile = e => {
   const f = e.target.files[0];
   if (!f) return;
   const reader = new FileReader();
@@ -91,7 +90,12 @@ $("file").onchange = e => {
     im.src = reader.result;
   };
   reader.readAsDataURL(f);
+  e.target.value = ""; // 重置，允许重复选择同一张图
 };
+$("cameraBtn").onclick = () => $("fileCamera").click();
+$("pickBtn").onclick = () => $("fileGallery").click();
+$("fileCamera").onchange = loadFile;
+$("fileGallery").onchange = loadFile;
 $("analyzeBtn").onclick = () => { if (imgEl) runAnalyze(); };
 
 function runAnalyze() {

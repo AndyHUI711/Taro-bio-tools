@@ -5,8 +5,14 @@ let activeCalib = null;    // 当前标定配置
 let pickPoints = [];       // 两点标定暂存
 let picking = false;
 let debounceTimer = null;
+const excluded = new Set(); // 被排除（不参与统计）的植株 id
 
 const $ = id => document.getElementById(id);
+
+// 纳入统计的植株（排除集合之外）
+function activePlants() {
+  return lastResult ? lastResult.plants.filter(p => !excluded.has(p.id)) : [];
+}
 
 // 滑杆配置：键, 标签, 类型, 最小, 最大, 步长
 const SLIDERS = [
@@ -85,6 +91,7 @@ $("analyzeBtn").onclick = () => { if (imgEl) runAnalyze(); };
 function runAnalyze() {
   if (!imgEl) { $("err").textContent = "请先拍照或选择图片。"; return; }
   $("err").textContent = "";
+  excluded.clear();
   const params = collectParams();
   params.cond_l = $("condL").value;
   params.cond_r = $("condR").value;
@@ -126,15 +133,142 @@ function render(d) {
   const tb = document.querySelector("#tbl tbody");
   tb.innerHTML = "";
   d.plants.forEach(p => {
+    const isEx = excluded.has(p.id);
     const tr = document.createElement("tr");
-    tr.innerHTML = `<td>${p.id}</td>
+    if (isEx) tr.classList.add("excluded");
+    tr.innerHTML = `
+      <td><input type="checkbox" class="inc" data-id="${p.id}" ${isEx ? "" : "checked"}></td>
+      <td>${p.id}</td>
       <td class="${p.group === "L" ? "tagL" : "tagR"}">${p.group}</td>
       <td>${p.height_px}</td><td>${p.root_length_px}</td>
       <td>${p.leaf_area_px}</td><td>${p.root_area_px}</td><td>${p.leaf_count}</td>`;
     tb.appendChild(tr);
   });
+  tb.querySelectorAll(".inc").forEach(cb => {
+    cb.addEventListener("change", e => {
+      const id = +e.target.dataset.id;
+      if (e.target.checked) excluded.delete(id); else excluded.add(id);
+      refreshAfterExclusion();
+    });
+  });
+
+  // 图上把排除株淡化并加红框
+  const ctx = $("preview").getContext("2d");
+  d.plants.forEach(p => {
+    if (!excluded.has(p.id)) return;
+    const [x, y, bw, bh] = p.bbox;
+    ctx.fillStyle = "rgba(110,120,132,.55)";
+    ctx.fillRect(x, y, bw, bh);
+    ctx.strokeStyle = "rgba(255,96,96,.9)"; ctx.lineWidth = 1;
+    ctx.strokeRect(x, y, bw, bh);
+  });
 
   $("report").textContent = d.report;
+  drawRootChart(d);
+}
+
+// 排除/恢复后基于纳入植株重算汇总、检验与报告
+function refreshAfterExclusion() {
+  if (!lastResult) return;
+  const filtered = activePlants();
+  const p = lastResult.params;
+  lastResult.summary = Analyzer.summarize(filtered, p);
+  lastResult.stats = Analyzer.compareStats(filtered, "root_length_px", "px");
+  lastResult.report = Analyzer.generateReport(
+    { summary: lastResult.summary, stats: lastResult.stats }, p,
+    $("condL").value, $("condR").value
+  );
+  render(lastResult);
+}
+
+// —— 根长组间统计图（Canvas 手绘）—— //
+function drawRootChart(d) {
+  const cv = $("rootChart");
+  const ctx = cv.getContext("2d");
+  const s = d.stats;
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  const nameL = $("condL").value, nameR = $("condR").value;
+
+  if (!s || (s.L.n === 0 && s.R.n === 0)) {
+    ctx.fillStyle = "#9db2bf"; ctx.font = "13px sans-serif"; ctx.textAlign = "center";
+    ctx.fillText("暂无两组根长数据", W / 2, H / 2);
+    return;
+  }
+
+  const padL = 66, padR = 24, padT = 58, padB = 58;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const baseY = padT + plotH;
+  const yMax = Math.max(s.L.mean + s.L.std, s.R.mean + s.R.std, 1) * 1.18;
+  const yToPx = v => baseY - v / yMax * plotH;
+
+  // 坐标轴
+  ctx.strokeStyle = "#2c3945"; ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(padL, padT); ctx.lineTo(padL, baseY); ctx.lineTo(W - padR, baseY);
+  ctx.stroke();
+
+  // Y 轴刻度
+  ctx.fillStyle = "#9db2bf"; ctx.font = "11px sans-serif"; ctx.textAlign = "right";
+  for (let k = 0; k <= 2; k++) {
+    const v = yMax * k / 2, y = yToPx(v);
+    ctx.beginPath(); ctx.moveTo(padL - 4, y); ctx.lineTo(padL, y); ctx.stroke();
+    ctx.fillText(v.toFixed(0), padL - 8, y + 4);
+  }
+  // Y 轴标题（纵向）
+  ctx.save();
+  ctx.translate(16, padT + plotH / 2); ctx.rotate(-Math.PI / 2);
+  ctx.textAlign = "center"; ctx.fillStyle = "#9db2bf"; ctx.font = "12px sans-serif";
+  ctx.fillText("主根长 (px)", 0, 0);
+  ctx.restore();
+
+  const groups = [
+    { g: s.L, name: nameL, color: "#3fa9f5", cx: padL + plotW * 0.28 },
+    { g: s.R, name: nameR, color: "#f5a623", cx: padL + plotW * 0.72 },
+  ];
+  const barW = 84;
+
+  groups.forEach(gr => {
+    const m = gr.g.mean, sd = gr.g.std;
+    const yTop = yToPx(m);
+    // 柱体
+    ctx.globalAlpha = 0.85;
+    ctx.fillStyle = gr.color;
+    ctx.fillRect(gr.cx - barW / 2, yTop, barW, baseY - yTop);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = gr.color;
+    ctx.strokeRect(gr.cx - barW / 2, yTop, barW, baseY - yTop);
+    // 误差棒
+    const yHi = yToPx(m + sd), yLo = yToPx(Math.max(0, m - sd));
+    ctx.strokeStyle = "#e8eef2"; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(gr.cx, yHi); ctx.lineTo(gr.cx, yLo); ctx.stroke();
+    const cap = 11;
+    ctx.beginPath(); ctx.moveTo(gr.cx - cap, yHi); ctx.lineTo(gr.cx + cap, yHi); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(gr.cx - cap, yLo); ctx.lineTo(gr.cx + cap, yLo); ctx.stroke();
+    // 原始散点（确定性 jitter）
+    gr.g.values.forEach((v, i) => {
+      const off = ((i * 37) % 21 - 10) * 1.7;
+      ctx.fillStyle = "rgba(255,255,255,.85)";
+      ctx.beginPath(); ctx.arc(gr.cx + off, yToPx(v), 4.5, 0, Math.PI * 2); ctx.fill();
+    });
+    // 柱顶均值 ± SD
+    ctx.fillStyle = "#e8eef2"; ctx.textAlign = "center"; ctx.font = "12px sans-serif";
+    ctx.fillText(`${m} ± ${sd}`, gr.cx, yHi - 10);
+    // 柱下组名与样本量
+    ctx.fillStyle = "#9db2bf"; ctx.font = "12px sans-serif";
+    ctx.fillText(`${gr.name} (n=${gr.g.n})`, gr.cx, baseY + 22);
+  });
+
+  // 显著性横线与标注
+  const topY = padT + 6;
+  const x1 = groups[0].cx, x2 = groups[1].cx;
+  ctx.strokeStyle = "#e8eef2"; ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.moveTo(x1, topY); ctx.lineTo(x2, topY); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x1, topY); ctx.lineTo(x1, topY + 6); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x2, topY); ctx.lineTo(x2, topY + 6); ctx.stroke();
+  ctx.fillStyle = "#e8eef2"; ctx.textAlign = "center"; ctx.font = "bold 14px sans-serif";
+  const pTxt = s.p == null ? "" : `p=${s.p}`;
+  ctx.fillText(`${s.sig}${pTxt ? "  " + pTxt : ""}`, (x1 + x2) / 2, topY - 8);
 }
 
 // —— 两点标定 —— //
@@ -179,6 +313,11 @@ $("resetCalibBtn").onclick = () => {
   runAnalyze();
 };
 
+$("restoreBtn").onclick = () => {
+  excluded.clear();
+  refreshAfterExclusion();
+};
+
 // —— 导出 —— //
 $("dlImg").onclick = () => {
   if (!lastResult) return;
@@ -190,7 +329,7 @@ $("dlImg").onclick = () => {
 $("dlCsv").onclick = () => {
   if (!lastResult) return;
   const head = ["id", "group", "height_px", "root_length_px", "leaf_area_px", "root_area_px", "leaf_count"];
-  const rows = lastResult.plants.map(p => head.map(h => p[h]).join(","));
+  const rows = activePlants().map(p => head.map(h => p[h]).join(","));
   const csv = "﻿" + head.join(",") + "\n" + rows.join("\n");
   const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
   const a = document.createElement("a");
@@ -202,6 +341,14 @@ $("dlXlsx").onclick = () => {
   exportXlsx(lastResult);
 };
 
+$("dlChart").onclick = () => {
+  if (!lastResult) return;
+  const a = document.createElement("a");
+  a.href = $("rootChart").toDataURL("image/png");
+  a.download = "root_length_comparison.png";
+  a.click();
+};
+
 function exportXlsx(d) {
   const nameL = $("condL").value, nameR = $("condR").value;
   const wb = XLSX.utils.book_new();
@@ -209,7 +356,7 @@ function exportXlsx(d) {
   // Sheet1 单株明细（px + mm 双单位）
   const head1 = ["编号", "组别", "株高(px)", "株高(mm)", "根长(px)", "根长(mm)",
     "叶面积(px)", "叶面积(mm²)", "根面积(px)", "根面积(mm²)", "叶块数"];
-  const rows1 = d.plants.map(p => [
+  const rows1 = activePlants().map(p => [
     p.id, p.group === "L" ? nameL : nameR,
     p.height_px, p.height_mm, p.root_length_px, p.root_length_mm,
     p.leaf_area_px, p.leaf_area_mm2, p.root_area_px, p.root_area_mm2, p.leaf_count,
@@ -229,6 +376,12 @@ function exportXlsx(d) {
     ["根面积(px)", L.root_area_px, L.root_area_px_std, R.root_area_px, R.root_area_px_std, pct(R.root_area_px, L.root_area_px)],
     ["平均叶块数", L.mean_leaf_count, "-", R.mean_leaf_count, "-", "-"],
   ];
+  // 根长组间显著性检验
+  const st = d.stats;
+  metricRows.push([]);
+  metricRows.push(["根长组间检验", st.method]);
+  metricRows.push(["t 值", st.t, "自由度 df", st.df]);
+  metricRows.push(["p 值", st.p, "显著性", st.sig]);
   const ws2 = XLSX.utils.aoa_to_sheet(metricRows);
   ws2["!cols"] = [{ wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }];
   XLSX.utils.book_append_sheet(wb, ws2, "分组汇总");

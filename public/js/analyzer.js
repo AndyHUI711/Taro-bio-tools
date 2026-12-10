@@ -208,9 +208,10 @@ const Analyzer = (() => {
     plants.forEach((pl, idx) => (pl.id = idx + 1));
 
     const summary = summarize(plants, p);
+    const rootStats = compareStats(plants, "root_length_px", "px");
     const annotated = drawAnnotations(src, plants, p, calibInfo);
     const report = generateReport(
-      { summary }, p,
+      { summary, stats: rootStats }, p,
       p.cond_l || "对照组", p.cond_r || "处理组",
     );
 
@@ -220,7 +221,7 @@ const Analyzer = (() => {
     hsvCh.delete(); k.delete();
 
     return {
-      plants, summary,
+      plants, summary, stats: rootStats,
       report,
       annotated,
       image_size: [w, h],
@@ -280,6 +281,97 @@ const Analyzer = (() => {
     const L = plants.filter(pl => pl.group === "L");
     const R = plants.filter(pl => pl.group === "R");
     return { L: agg(L), R: agg(R), ALL: agg(plants) };
+  }
+
+  // —— 组间统计检验（Welch t 检验，双侧）—— //
+  // 样本标准差（n-1），用于 t 检验
+  function sampleStats(vals) {
+    const n = vals.length;
+    if (n === 0) return { n: 0, mean: 0, variance: 0, std: 0 };
+    const mean = vals.reduce((a, b) => a + b, 0) / n;
+    const ss = vals.reduce((a, b) => a + (b - mean) ** 2, 0);
+    const variance = n > 1 ? ss / (n - 1) : 0;
+    return { n, mean, variance, std: Math.sqrt(variance) };
+  }
+
+  // ln Gamma(x) —— Numerical Recipes gammln
+  function logGamma(x) {
+    const cof = [76.18009172947146, -86.50532032941677, 24.01409824083091,
+      -1.231739572450155, 0.1208650973866179e-2, -0.5395239384953e-5];
+    let y = x, tmp = x + 5.5 - (x + 0.5) * Math.log(x + 5.5);
+    let ser = 1.000000000190015;
+    for (let j = 0; j < 6; j++) { y += 1; ser += cof[j] / y; }
+    return -tmp + Math.log(2.5066282746310005 * ser);
+  }
+
+  // 正则不完全 beta 连分式 betacf
+  function betaCF(a, b, x) {
+    const MAXIT = 200, EPS = 3e-12, FPMIN = 1e-30;
+    const qab = a + b, qap = a + 1, qam = a - 1;
+    let c = 1, d = 1 - qab * x / qap;
+    if (Math.abs(d) < FPMIN) d = FPMIN;
+    d = 1 / d; let h = d;
+    for (let m = 1; m <= MAXIT; m++) {
+      const m2 = 2 * m;
+      let aa = m * (b - m) * x / ((qam + m2) * (a + m2));
+      d = 1 + aa * d; if (Math.abs(d) < FPMIN) d = FPMIN;
+      c = 1 + aa / c; if (Math.abs(c) < FPMIN) c = FPMIN;
+      d = 1 / d; h *= d * c;
+      aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2));
+      d = 1 + aa * d; if (Math.abs(d) < FPMIN) d = FPMIN;
+      c = 1 + aa / c; if (Math.abs(c) < FPMIN) c = FPMIN;
+      d = 1 / d; const del = d * c; h *= del;
+      if (Math.abs(del - 1) < EPS) break;
+    }
+    return h;
+  }
+
+  // 正则不完全 beta I_x(a,b)
+  function regBeta(a, b, x) {
+    if (x <= 0) return 0;
+    if (x >= 1) return 1;
+    const lnb = logGamma(a + b) - logGamma(a) - logGamma(b) + a * Math.log(x) + b * Math.log(1 - x);
+    const bt = Math.exp(lnb);
+    if (x < (a + 1) / (a + b + 2)) return bt * betaCF(a, b, x) / a;
+    return 1 - bt * betaCF(b, a, 1 - x) / b;
+  }
+
+  // Welch 独立样本 t 检验（双侧 p）
+  function welchTTest(a, b) {
+    const A = sampleStats(a), B = sampleStats(b);
+    if (A.n < 2 || B.n < 2) return { t: null, df: null, p: null, note: "样本量不足" };
+    const va = A.variance / A.n, vb = B.variance / B.n;
+    const se = Math.sqrt(va + vb);
+    if (se === 0) return { t: 0, df: A.n + B.n - 2, p: 1, note: "两组无差异" };
+    const t = (A.mean - B.mean) / se;
+    const df = (va + vb) ** 2 / ((va * va) / (A.n - 1) + (vb * vb) / (B.n - 1));
+    const x = df / (df + t * t);
+    const p = regBeta(df / 2, 0.5, x); // 双侧
+    return { t: +t.toFixed(3), df: +df.toFixed(2), p: +p.toFixed(4), note: "" };
+  }
+
+  function sigLevel(p) {
+    if (p == null) return { label: "-", stars: "" };
+    if (p < 0.001) return { label: "***", stars: "***" };
+    if (p < 0.01) return { label: "**", stars: "**" };
+    if (p < 0.05) return { label: "*", stars: "*" };
+    return { label: "ns", stars: "ns" };
+  }
+
+  // 两组某指标的比较统计（用于统计图与检验标注）
+  function compareStats(plants, metric, unit) {
+    const lv = plants.filter(pl => pl.group === "L").map(pl => pl[metric]);
+    const rv = plants.filter(pl => pl.group === "R").map(pl => pl[metric]);
+    const L = sampleStats(lv), R = sampleStats(rv);
+    const test = welchTTest(lv, rv);
+    const sig = sigLevel(test.p);
+    return {
+      metric, unit: unit || "px",
+      L: { values: lv, mean: +L.mean.toFixed(1), std: +L.std.toFixed(1), n: L.n },
+      R: { values: rv, mean: +R.mean.toFixed(1), std: +R.std.toFixed(1), n: R.n },
+      t: test.t, df: test.df, p: test.p,
+      sig: sig.label, stars: sig.stars, method: "Welch t 检验（双侧）", note: test.note || "",
+    };
   }
 
   function drawAnnotations(src, plants, p, calib) {
@@ -344,6 +436,13 @@ const Analyzer = (() => {
     if (L.mean_leaf_count && R.mean_leaf_count) {
       lines.push(`· 平均叶块数：${condL} ${L.mean_leaf_count.toFixed(2)}，${condR} ${R.mean_leaf_count.toFixed(2)}。`);
     }
+    const st = result.stats;
+    if (st && st.p != null) {
+      const sigText = st.sig === "ns" ? "差异不显著"
+        : st.sig === "*" ? "差异显著"
+        : st.sig === "**" ? "差异高度显著" : "差异极显著";
+      lines.push(`· 主根长组间检验：${st.method}，p=${st.p}（${st.sig}），${sigText}。`);
+    }
 
     const judge = ["height_px", "leaf_area_px", "root_area_px", "root_length_px"];
     let winR = 0, winL = 0;
@@ -362,5 +461,5 @@ const Analyzer = (() => {
     return lines.join("\n");
   }
 
-  return { defaultParams, analyze, generateReport };
+  return { defaultParams, analyze, generateReport, summarize, compareStats, welchTTest, sigLevel };
 })();

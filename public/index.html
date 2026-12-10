@@ -10,24 +10,34 @@
     --sub:#9db2bf; --blue:#3fa9f5; --orange:#f5a623; --green:#4cd97b;
   }
   *{box-sizing:border-box;margin:0;padding:0}
-  body{background:var(--bg);color:var(--txt);font-family:-apple-system,"PingFang SC",Roboto,sans-serif;padding:12px;max-width:1100px;margin:0 auto}
+  html,body{height:100%}
+  body{background:var(--bg);color:var(--txt);font-family:-apple-system,"PingFang SC",Roboto,sans-serif;padding:12px;max-width:1100px;margin:0 auto;display:flex;flex-direction:column;overflow:hidden}
   h1{font-size:18px;margin-bottom:4px}
-  .hint{color:var(--sub);font-size:12px;margin-bottom:12px}
+  .hint{color:var(--sub);font-size:12px;margin-bottom:8px}
   .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:14px}
   .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
   label{font-size:12px;color:var(--sub)}
   input[type=text],input[type=number]{background:#0d1116;border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:8px;font-size:14px}
   .cond{flex:1;min-width:120px}
   .cond input{width:100%;margin-top:4px}
-  .btns{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}
+  .btns{display:flex;gap:10px;flex-wrap:wrap;margin-top:8px}
   button{background:var(--blue);color:#fff;border:none;border-radius:10px;padding:12px 16px;font-size:15px;cursor:pointer;text-align:center}
   button.secondary{background:#2b3742}
   button.ghost{background:transparent;border:1px solid var(--line);color:var(--sub)}
   button:disabled{opacity:.4;cursor:not-allowed}
   input[type=file]{display:none}
-  #stage{position:relative;width:100%;margin-top:10px;background:#000;border-radius:10px;overflow:hidden}
-  #preview{width:100%;display:block}
+
+  /* 上半：固定图像区（占 1/2 屏，不随下方滚动） */
+  #imagePanel{flex:1 1 0;min-height:0;display:flex;flex-direction:column;gap:8px;overflow:hidden}
+  #toprow{display:flex;gap:8px;flex-wrap:nowrap;align-items:center}
+  #toprow .cond{flex:1;min-width:0}
+  #toprow button{padding:10px 14px;font-size:14px;white-space:nowrap}
+  #stage{flex:1 1 0%;min-height:0;position:relative;background:#000;border-radius:10px;overflow:hidden}
+  #preview{width:100%;height:100%;display:block;object-fit:contain}
   #stage.pick{cursor:crosshair}
+
+  /* 下半：独立滚动区 */
+  #scrollArea{flex:1 1 0;min-height:0;overflow-y:auto;padding-top:12px}
   .slider{margin:10px 0}
   .slider .top{display:flex;justify-content:space-between;font-size:12px;color:var(--sub);margin-bottom:4px}
   .slider .top b{color:var(--txt)}
@@ -44,15 +54,20 @@
   th,td{padding:8px 6px;border-bottom:1px solid var(--line);text-align:center}
   th{color:var(--sub);font-weight:500}
   .tagL{color:var(--blue)} .tagR{color:var(--orange)}
+  tr.excluded td{color:#6b7885;opacity:.55;text-decoration:line-through}
+  tr.excluded td:first-child{text-decoration:none}
   #report{background:#0d1116;border:1px solid var(--line);border-radius:10px;padding:12px;font-size:13px;line-height:1.8;white-space:pre-wrap}
-  .err{color:#ff6b6b;font-size:13px;margin-top:8px}
-  .ok{color:var(--green);font-size:12px;margin-top:6px}
+  .err,.ok{position:absolute;left:10px;right:10px;bottom:8px;margin:0;z-index:5;background:rgba(13,17,22,.82);border-radius:8px;padding:6px 10px;font-size:12px;line-height:1.4}
+  .err{color:#ff6b6b}
+  .ok{color:var(--green)}
   .toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
   .toolbar button{padding:8px 12px;font-size:13px}
   .calib-row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:8px 0}
   .calib-row input{width:110px}
   .badge{display:inline-block;background:#0d1116;border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px;color:var(--sub)}
   .badge b{color:var(--txt)}
+  #rootChart{width:100%;height:auto;display:block;background:#0d1116;border:1px solid var(--line);border-radius:10px}
+  .chart-note{color:var(--sub);font-size:11px;margin-top:6px;line-height:1.6}
   #loading{position:fixed;inset:0;background:rgba(15,20,25,.92);display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;z-index:99}
   .spin{width:22px;height:22px;border:3px solid var(--line);border-top-color:var(--blue);border-radius:50%;animation:sp 1s linear infinite}
   @keyframes sp{to{transform:rotate(360deg)}}
@@ -60,76 +75,84 @@
 </style>
 </head>
 <body>
-  <h1>🌱 幼苗图像分析</h1>
-  <div class="hint">深色背景下拍摄幼苗 → 浏览器内拆分单株、测量株高 / 根长 / 叶面积 / 根面积，左右两组对比出报告。纯前端运行，结果不上传服务器。</div>
-
-  <div id="loading"><div class="spin"></div><div style="font-size:13px;color:var(--sub)">正在加载 OpenCV 引擎…</div></div>
-
-  <div class="card">
-    <div class="row">
-      <div class="cond"><label>左组名称</label><input type="text" id="condL" value="对照组"></div>
-      <div class="cond"><label>右组名称</label><input type="text" id="condR" value="处理组"></div>
-    </div>
-    <div class="btns">
-      <button id="pickBtn">📷 拍照 / 选择图片</button>
+  <div id="imagePanel">
+    <h1>🌱 幼苗图像分析</h1>
+    <div id="toprow">
+      <div class="cond"><label>左组</label><input type="text" id="condL" value="对照组"></div>
+      <div class="cond"><label>右组</label><input type="text" id="condR" value="处理组"></div>
+      <button id="pickBtn">📷 拍照 / 选图</button>
       <button class="secondary" id="analyzeBtn">🔄 重新分析</button>
       <input type="file" id="file" accept="image/*" capture="environment">
     </div>
-    <div id="stage"><canvas id="preview"></canvas></div>
-    <div class="err" id="err"></div>
-    <div class="ok" id="calibNote"></div>
-  </div>
-
-  <div class="card">
-    <details open>
-      <summary>📏 标尺标定（可选，用于换算毫米）</summary>
-      <div class="calib-row">
-        <button class="secondary" id="pickTwoBtn">① 在图上点取两点</button>
-        <label>参考线实际长度(mm)</label>
-        <input type="number" id="realMm" placeholder="如 10" step="0.1">
-        <button class="ghost" id="applyTwoBtn">应用两点标定</button>
-      </div>
-      <div class="calib-row">
-        <button class="secondary" id="coinBtn">② 自动检测硬币标定</button>
-        <label>硬币直径(mm)</label>
-        <input type="number" id="coinDia" placeholder="如 25" step="0.1" value="25">
-        <button class="ghost" id="resetCalibBtn">重置为像素</button>
-      </div>
-      <div class="badge" id="calibBadge">当前比例尺：<b id="ppmText">1.0 px/mm（未标定）</b></div>
-    </details>
-  </div>
-
-  <div class="card">
-    <details open>
-      <summary>⚙️ 调参（阈值 / 颜色）</summary>
-      <div id="sliders"></div>
-    </details>
-  </div>
-
-  <div class="card">
-    <div class="toolbar">
-      <button class="ghost" id="dlImg">⬇️ 标注图 PNG</button>
-      <button class="ghost" id="dlCsv">⬇️ 数据表 CSV</button>
-      <button id="dlXlsx">⬇️ 导出 Excel</button>
+    <div id="stage"><canvas id="preview"></canvas>
+      <div class="err" id="err"></div>
+      <div class="ok" id="calibNote"></div>
     </div>
-    <div class="cards" id="summary"></div>
   </div>
 
-  <div class="card">
-    <h3 style="font-size:14px;margin-bottom:10px">📋 单株明细</h3>
-    <div style="overflow-x:auto"><table id="tbl">
-      <thead><tr>
-        <th>#</th><th>组</th><th>株高 px</th><th>根长 px</th><th>叶面积 px</th>
-        <th>根面积 px</th><th>叶块数</th>
-      </tr></thead>
-      <tbody></tbody>
-    </table></div>
+  <div id="scrollArea">
+    <div class="card">
+      <details open>
+        <summary>📏 标尺标定（可选，用于换算毫米）</summary>
+        <div class="calib-row">
+          <button class="secondary" id="pickTwoBtn">① 在图上点取两点</button>
+          <label>参考线实际长度(mm)</label>
+          <input type="number" id="realMm" placeholder="如 10" step="0.1">
+          <button class="ghost" id="applyTwoBtn">应用两点标定</button>
+        </div>
+        <div class="calib-row">
+          <button class="secondary" id="coinBtn">② 自动检测硬币标定</button>
+          <label>硬币直径(mm)</label>
+          <input type="number" id="coinDia" placeholder="如 25" step="0.1" value="25">
+          <button class="ghost" id="resetCalibBtn">重置为像素</button>
+        </div>
+        <div class="badge" id="calibBadge">当前比例尺：<b id="ppmText">1.0 px/mm（未标定）</b></div>
+      </details>
+    </div>
+
+    <div class="card">
+      <details open>
+        <summary>⚙️ 调参（阈值 / 颜色）</summary>
+        <div id="sliders"></div>
+      </details>
+    </div>
+
+    <div class="card">
+      <div class="toolbar">
+        <button class="ghost" id="dlImg">⬇️ 标注图 PNG</button>
+        <button class="ghost" id="dlCsv">⬇️ 数据表 CSV</button>
+        <button id="dlXlsx">⬇️ 导出 Excel</button>
+        <button class="ghost" id="restoreBtn">♻️ 恢复全部单株</button>
+      </div>
+      <div class="cards" id="summary"></div>
+    </div>
+
+    <div class="card">
+      <div class="toolbar">
+        <button class="ghost" id="dlChart">⬇️ 统计图 PNG</button>
+      </div>
+      <canvas id="rootChart" width="560" height="380"></canvas>
+      <div class="chart-note">误差棒为样本标准差（SD）；组间比较采用 Welch t 检验（双侧）。显著性：ns p≥0.05，* p&lt;0.05，** p&lt;0.01，*** p&lt;0.001。勾选/取消明细行可纳入或排除单株。</div>
+    </div>
+
+    <div class="card">
+      <h3 style="font-size:14px;margin-bottom:10px">📋 单株明细（取消勾选即排除，不参与统计）</h3>
+      <div style="overflow-x:auto"><table id="tbl">
+        <thead><tr>
+          <th>纳入</th><th>#</th><th>组</th><th>株高 px</th><th>根长 px</th><th>叶面积 px</th>
+          <th>根面积 px</th><th>叶块数</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table></div>
+    </div>
+
+    <div class="card">
+      <h3 style="font-size:14px;margin-bottom:10px">📝 观察记录 / 结果分析</h3>
+      <div id="report">上传图片后自动生成。</div>
+    </div>
   </div>
 
-  <div class="card">
-    <h3 style="font-size:14px;margin-bottom:10px">📝 观察记录 / 结果分析</h3>
-    <div id="report">上传图片后自动生成。</div>
-  </div>
+  <div id="loading"><div class="spin"></div><div style="font-size:13px;color:var(--sub)">正在加载 OpenCV 引擎…</div></div>
 
   <script src="/lib/opencv.js"></script>
   <script src="/lib/xlsx.full.min.js"></script>

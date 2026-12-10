@@ -7,6 +7,7 @@ const Analyzer = (() => {
   function defaultParams() {
     return {
       gray_thresh: 60,
+      contrast: 100,
       close_kernel: 5,
       min_area: 300,
       min_height: 120,
@@ -115,14 +116,19 @@ const Analyzer = (() => {
     cv.cvtColor(blurred, gray, cv.COLOR_BGR2GRAY);
     cv.cvtColor(blurred, hsv, cv.COLOR_BGR2HSV);
 
-    // 对比度增强：min-max 线性拉伸（纯像素实现，不依赖未导出的 CLAHE）
+    // 对比度增强：先 min-max 线性拉伸，再按对比度增益（0–200，100 为不变）做围绕 128 的线性拉伸
     const grayEq = cv.Mat.zeros(h, w, cv.CV_8U);
     {
       const d = gray.data;
       let mn = 255, mx = 0;
       for (let i = 0; i < d.length; i++) { if (d[i] < mn) mn = d[i]; if (d[i] > mx) mx = d[i]; }
       const range = mx - mn || 1;
-      for (let i = 0; i < d.length; i++) grayEq.data[i] = Math.round((d[i] - mn) / range * 255);
+      const contrast = Math.max(0, p.contrast || 100) / 100;
+      for (let i = 0; i < d.length; i++) {
+        let v = Math.round((d[i] - mn) / range * 255);
+        v = Math.round((v - 128) * contrast + 128);
+        grayEq.data[i] = v < 0 ? 0 : v > 255 ? 255 : v;
+      }
     }
 
     const calibInfo = applyCalibration(src, grayEq, p);

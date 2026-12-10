@@ -22,6 +22,7 @@ function activePlants() {
 // 滑杆配置：键, 标签, 类型, 最小, 最大, 步长
 const SLIDERS = [
   ["gray_thresh",  "前景灰度阈值",   "int",   20, 120, 1],
+  ["contrast",     "对比度",         "int",   0, 200, 5],
   ["close_kernel", "连通核尺寸",     "int",   3,  15,  2],
   ["min_area",     "最小面积",       "int",   50, 2000, 10],
   ["min_height",   "最小高度(px)",   "int",   40, 400, 10],

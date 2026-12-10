@@ -9,8 +9,8 @@ const excluded = new Set(); // 被排除（不参与统计）的植株 id
 
 // 视窗缩放平移与图层开关
 const view = { zoom: 1, panX: 0, panY: 0 };
-const layers = { bbox: true, leafMask: false, rootMask: false, heightLine: true, label: true, maskAlpha: 60 };
-let cleanCv = null, leafCv = null, rootCv = null; // 原图 1:1 离屏图层（底图/叶mask/根mask）
+const layers = { bbox: true, leafMask: false, rootMask: false, skeleton: false, heightLine: true, label: true, maskAlpha: 60 };
+let cleanCv = null, leafCv = null, rootCv = null, skelCv = null; // 原图 1:1 离屏图层（底图/叶mask/根mask/骨架）
 
 const $ = id => document.getElementById(id);
 
@@ -103,7 +103,7 @@ function runAnalyze() {
   params.calib = activeCalib;
   try {
     lastResult = Analyzer.analyze(imgEl, params);
-    cleanCv = leafCv = rootCv = null;
+    cleanCv = leafCv = rootCv = skelCv = null;
     render(lastResult, true);
   } catch (e) {
     console.error(e);
@@ -130,11 +130,13 @@ function buildLayers(d) {
   cleanCv = document.createElement("canvas"); cleanCv.width = w; cleanCv.height = h;
   leafCv = document.createElement("canvas"); leafCv.width = w; leafCv.height = h;
   rootCv = document.createElement("canvas"); rootCv.width = w; rootCv.height = h;
+  skelCv = document.createElement("canvas"); skelCv.width = w; skelCv.height = h;
   // 干净底图直接从原始图片元素绘制，绕过 OpenCV 通道顺序，保证 RGB 颜色正确
   cleanCv.getContext("2d").drawImage(imgEl, 0, 0, w, h);
   paintMask(leafCv, d.leafMask, [120, 220, 90]);   // 叶 绿黄
   paintMask(rootCv, d.rootMask, [90, 170, 255]);    // 根 蓝
-  d.base.delete(); d.leafMask.delete(); d.rootMask.delete();
+  paintMask(skelCv, d.rootSkeleton, [255, 84, 84]);  // 骨架 亮红
+  d.base.delete(); d.leafMask.delete(); d.rootMask.delete(); d.rootSkeleton.delete();
 }
 
 function fitView() {
@@ -166,6 +168,7 @@ function drawPreview() {
   const maskAlpha = layers.maskAlpha / 100;
   if (layers.leafMask) { ctx.globalAlpha = maskAlpha; ctx.drawImage(leafCv, 0, 0, iw, ih); }
   if (layers.rootMask) { ctx.globalAlpha = maskAlpha; ctx.drawImage(rootCv, 0, 0, iw, ih); }
+  if (layers.skeleton) { ctx.globalAlpha = maskAlpha; ctx.drawImage(skelCv, 0, 0, iw, ih); }
   ctx.globalAlpha = 1;
 
   lastResult.plants.forEach(p => {
@@ -584,6 +587,7 @@ function bindViewControls() {
   bind("layerBBox", "bbox");
   bind("layerLeaf", "leafMask");
   bind("layerRoot", "rootMask");
+  bind("layerSkeleton", "skeleton");
   bind("layerLine", "heightLine");
   bind("layerLabel", "label");
 

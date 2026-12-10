@@ -135,6 +135,7 @@ const Analyzer = (() => {
     // 分层掩码：叶色像素 / 根(非叶)像素，供前端按图层开关叠加
     const leafMask = cv.Mat.zeros(h, w, cv.CV_8U);
     const rootMask = cv.Mat.zeros(h, w, cv.CV_8U);
+    const rootSkeleton = cv.Mat.zeros(h, w, cv.CV_8U); // 根骨架细化结果（供前端叠加显示）
     const ks = Math.max(3, p.close_kernel | 0);
     const k = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(ks, ks));
     const anchor = new cv.Point(-1, -1);
@@ -197,7 +198,14 @@ const Analyzer = (() => {
       const lc = leafComponentCount(leafMat, p.leaf_min_area);
 
       // 主根长：先对根掩码做骨架细化（Zhang-Suen），再按骨架 8 邻接边累加长度
-      const rootLen = rootSkeletonLength(rootPts, bw, bh);
+      const skelRes = rootSkeletonLength(rootPts, bw, bh);
+      const rootLen = skelRes.len;
+      // 把骨架点写入全图骨架掩码，供前端作为独立图层叠加显示
+      for (let k = 0; k < skelRes.skel.length; k++) {
+        if (!skelRes.skel[k]) continue;
+        const gx = x + (k % bw), gy = y + ((k / bw) | 0);
+        rootSkeleton.data[gy * w + gx] = 255;
+      }
 
       leafMat.delete();
 
@@ -245,7 +253,7 @@ const Analyzer = (() => {
       plants, summary, stats: rootStats,
       report, annotated,
       base: src.clone(),
-      leafMask, rootMask,
+      leafMask, rootMask, rootSkeleton,
       image_size: [w, h],
       params: p,
       calibration: calibInfo,
@@ -318,7 +326,7 @@ const Analyzer = (() => {
         }
       }
     }
-    return len;
+    return { len, skel: img };
   }
 
   function summarize(plants, p) {
@@ -538,3 +546,5 @@ const Analyzer = (() => {
 
   return { defaultParams, analyze, generateReport, summarize, compareStats, welchTTest, sigLevel };
 })();
+
+window.Analyzer = Analyzer;

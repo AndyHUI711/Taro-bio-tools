@@ -89,7 +89,7 @@ const Analyzer = (() => {
     return info;
   }
 
-  // 从 <img> 载入 BGR Mat（imread 返回 RGBA 四通道，统一转 3 通道 BGR）
+  // 从 <img> 载入：imread 返回 RGBA，先转 BGR 供后续处理（通道在最终渲染时摆正）
   function imageToMat(imgEl) {
     const src = cv.imread(imgEl);
     if (src.channels() === 4) {
@@ -107,16 +107,30 @@ const Analyzer = (() => {
     const src = imageToMat(imgEl);
     const h = src.rows, w = src.cols;
 
+    // 降噪：中值滤波，保留边缘并抑制深色背景噪点
+    const blurred = new cv.Mat();
+    cv.medianBlur(src, blurred, 3);
+
     const gray = new cv.Mat(), hsv = new cv.Mat();
-    cv.cvtColor(src, gray, cv.COLOR_BGR2GRAY);
-    cv.cvtColor(src, hsv, cv.COLOR_BGR2HSV);
+    cv.cvtColor(blurred, gray, cv.COLOR_BGR2GRAY);
+    cv.cvtColor(blurred, hsv, cv.COLOR_BGR2HSV);
 
-    const calibInfo = applyCalibration(src, gray, p);
+    // 对比度增强：min-max 线性拉伸（纯像素实现，不依赖未导出的 CLAHE）
+    const grayEq = cv.Mat.zeros(h, w, cv.CV_8U);
+    {
+      const d = gray.data;
+      let mn = 255, mx = 0;
+      for (let i = 0; i < d.length; i++) { if (d[i] < mn) mn = d[i]; if (d[i] > mx) mx = d[i]; }
+      const range = mx - mn || 1;
+      for (let i = 0; i < d.length; i++) grayEq.data[i] = Math.round((d[i] - mn) / range * 255);
+    }
 
-    // 前景掩码
+    const calibInfo = applyCalibration(src, grayEq, p);
+
+    // 前景掩码（基于对比度增强后的灰度）
     const fg = cv.Mat.zeros(h, w, cv.CV_8U);
-    for (let i = 0; i < gray.data.length; i++) {
-      fg.data[i] = gray.data[i] >= p.gray_thresh ? 255 : 0;
+    for (let i = 0; i < grayEq.data.length; i++) {
+      fg.data[i] = grayEq.data[i] >= p.gray_thresh ? 255 : 0;
     }
     // 分层掩码：叶色像素 / 根(非叶)像素，供前端按图层开关叠加
     const leafMask = cv.Mat.zeros(h, w, cv.CV_8U);
@@ -150,7 +164,7 @@ const Analyzer = (() => {
       const leaf = new Uint8Array(bw * bh);
       let leafCountPx = 0, rootCountPx = 0;
       let leafTop = -1, rootTip = -1, stemBase = -1;
-      const rootCols = new Map(); // x -> [y]
+      const rootPts = []; // 根像素（株内相对坐标），供骨架细化
 
       for (let yy = 0; yy < bh; yy++) {
         for (let xx = 0; xx < bw; xx++) {
@@ -158,7 +172,9 @@ const Analyzer = (() => {
           const idx = gy * w + gx;
           if (labels.data32S[idx] !== i) continue;
           const H = hsvCh.get(0).data[idx], S = hsvCh.get(1).data[idx];
-          const isLeaf = S >= p.leaf_sat_min && H >= p.leaf_h_min && H <= p.leaf_h_max;
+          // 子叶只出现在株体上方：叶色像素限制在 bbox 上半部分，下方茎/根不计入叶掩码
+          const inUpper = gy <= y + bh * 0.55;
+          const isLeaf = inUpper && S >= p.leaf_sat_min && H >= p.leaf_h_min && H <= p.leaf_h_max;
           if (isLeaf) {
             leaf[yy * bw + xx] = 1; leafCountPx++;
             leafMask.data[idx] = 255;
@@ -168,8 +184,7 @@ const Analyzer = (() => {
             rootCountPx++;
             rootMask.data[idx] = 255;
             if (rootTip < 0 || gy > rootTip) rootTip = gy;
-            if (!rootCols.has(gx)) rootCols.set(gx, []);
-            rootCols.get(gx).push(gy);
+            rootPts.push([xx, yy]);
           }
         }
       }
@@ -181,8 +196,8 @@ const Analyzer = (() => {
           if (leaf[yy * bw + xx]) leafMat.data[yy * bw + xx] = 255;
       const lc = leafComponentCount(leafMat, p.leaf_min_area);
 
-      // 主根长（中轴折线）
-      const rootLen = rootLength(rootCols);
+      // 主根长：先对根掩码做骨架细化（Zhang-Suen），再按骨架 8 邻接边累加长度
+      const rootLen = rootSkeletonLength(rootPts, bw, bh);
 
       leafMat.delete();
 
@@ -222,6 +237,7 @@ const Analyzer = (() => {
 
     // 释放中间件
     gray.delete(); hsv.delete(); fg.delete(); labels.delete(); stats.delete(); cent.delete();
+    blurred.delete(); grayEq.delete();
     for (let c = 0; c < hsvCh.size(); c++) hsvCh.get(c).delete();
     hsvCh.delete(); k.delete();
 
@@ -247,23 +263,62 @@ const Analyzer = (() => {
     return cnt;
   }
 
-  function rootLength(colsMap) {
-    if (colsMap.size === 0) return 0;
-    const pts = [...colsMap.entries()]
-      .map(([x, ys]) => [x, median(ys)])
-      .sort((a, b) => a[0] - b[0]);
-    if (pts.length === 1) return 0;
+  // 根掩码骨架细化（Zhang-Suen），返回 8 邻接边累加的骨架长度(px)
+  function rootSkeletonLength(pts, bw, bh) {
+    if (!pts.length) return 0;
+    const img = new Uint8Array(bw * bh);
+    pts.forEach(([x, y]) => { img[y * bw + x] = 1; });
+
+    // 邻域顺序 P2..P9（上、右上、右、右下、下、左下、左、左上）
+    const nb = [[0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1]];
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (let step = 0; step < 2; step++) {
+        const del = [];
+        for (let y = 0; y < bh; y++) {
+          for (let x = 0; x < bw; x++) {
+            if (!img[y * bw + x]) continue;
+            const n = new Array(8);
+            for (let k = 0; k < 8; k++) {
+              const xx = x + nb[k][0], yy = y + nb[k][1];
+              n[k] = (xx < 0 || yy < 0 || xx >= bw || yy >= bh) ? 0 : img[yy * bw + xx];
+            }
+            const B = n[0] + n[1] + n[2] + n[3] + n[4] + n[5] + n[6] + n[7];
+            if (B < 2 || B > 6) continue;
+            let A = 0;
+            for (let k = 0; k < 8; k++) { if (n[k] === 0 && n[(k + 1) % 8] === 1) A++; }
+            if (A !== 1) continue;
+            const [P2, P3, P4, P5, P6, P7, P8, P9] = n;
+            const cond = step === 0
+              ? (P2 * P4 * P6 === 0) && (P4 * P6 * P8 === 0)
+              : (P2 * P4 * P8 === 0) && (P2 * P6 * P8 === 0);
+            if (cond) del.push([x, y]);
+          }
+        }
+        if (del.length) { changed = true; del.forEach(([x, y]) => { img[y * bw + x] = 0; }); }
+      }
+    }
+
+    // 骨架长度：每条 8 邻接边只计一次（正交 1，对角 √2）
+    const seen = new Set();
     let len = 0;
-    for (let i = 1; i < pts.length; i++) {
-      len += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    const dirs = [[1, 0], [0, 1], [1, 1], [1, -1]];
+    for (let y = 0; y < bh; y++) {
+      for (let x = 0; x < bw; x++) {
+        if (!img[y * bw + x]) continue;
+        for (const [dx, dy] of dirs) {
+          const xx = x + dx, yy = y + dy;
+          if (xx < 0 || yy < 0 || xx >= bw || yy >= bh) continue;
+          if (!img[yy * bw + xx]) continue;
+          const k = x + "," + y + "|" + xx + "," + yy;
+          if (seen.has(k)) continue;
+          seen.add(k);
+          len += (dx !== 0 && dy !== 0) ? Math.SQRT2 : 1;
+        }
+      }
     }
     return len;
-  }
-
-  function median(arr) {
-    const s = [...arr].sort((a, b) => a - b);
-    const m = s.length >> 1;
-    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
   }
 
   function summarize(plants, p) {
@@ -342,6 +397,15 @@ const Analyzer = (() => {
     return 1 - bt * betaCF(b, a, 1 - x) / b;
   }
 
+  // 误差函数（Abramowitz & Stegun 7.1.26），用于正态近似兜底
+  function erf(x) {
+    const s = Math.sign(x); x = Math.abs(x);
+    const t = 1 / (1 + 0.3275911 * x);
+    const y = 1 - ((((1.061405429 * t - 1.45315203) * t) + 1.42141374) * t - 0.28449674) * t * Math.exp(-x * x);
+    return s * y;
+  }
+  function normalCDF(z) { return 0.5 * (1 + erf(z / Math.SQRT2)); }
+
   // Welch 独立样本 t 检验（双侧 p）
   function welchTTest(a, b) {
     const A = sampleStats(a), B = sampleStats(b);
@@ -352,7 +416,12 @@ const Analyzer = (() => {
     const t = (A.mean - B.mean) / se;
     const df = (va + vb) ** 2 / ((va * va) / (A.n - 1) + (vb * vb) / (B.n - 1));
     const x = df / (df + t * t);
-    const p = regBeta(df / 2, 0.5, x); // 双侧
+    let p = regBeta(df / 2, 0.5, x); // 双侧
+    // 数值兜底：正则 beta 越界或非有限时，回退正态近似并钳制到 [0,1]
+    if (!Number.isFinite(p) || p < 0 || p > 1) {
+      p = 2 * (1 - normalCDF(Math.abs(t)));
+    }
+    p = Math.min(1, Math.max(0, p));
     return { t: +t.toFixed(3), df: +df.toFixed(2), p: +p.toFixed(4), note: "" };
   }
 
@@ -409,7 +478,7 @@ const Analyzer = (() => {
       cv.rectangle(canvas,
         new cv.Point(clampI(a[0], 0, W - 1), clampI(a[1], 0, H - 1)),
         new cv.Point(clampI(b[0], 0, W - 1), clampI(b[1], 0, H - 1)),
-        [0, 255, 255, 255], 3);
+        [255, 255, 0, 255], 3);
     }
     if (calib && calib.circle) {
       const c = calib.circle;

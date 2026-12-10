@@ -130,7 +130,8 @@ function buildLayers(d) {
   cleanCv = document.createElement("canvas"); cleanCv.width = w; cleanCv.height = h;
   leafCv = document.createElement("canvas"); leafCv.width = w; leafCv.height = h;
   rootCv = document.createElement("canvas"); rootCv.width = w; rootCv.height = h;
-  cv.imshow(cleanCv, d.base);
+  // 干净底图直接从原始图片元素绘制，绕过 OpenCV 通道顺序，保证 RGB 颜色正确
+  cleanCv.getContext("2d").drawImage(imgEl, 0, 0, w, h);
   paintMask(leafCv, d.leafMask, [120, 220, 90]);   // 叶 绿黄
   paintMask(rootCv, d.rootMask, [90, 170, 255]);    // 根 蓝
   d.base.delete(); d.leafMask.delete(); d.rootMask.delete();
@@ -602,5 +603,6 @@ function bindViewControls() {
   buildSliders();
   bindViewControls();
   await cvReady();
+  window.cv = cv; // 暴露到全局，便于调试与外部调用
   $("loading").style.display = "none";
 })();

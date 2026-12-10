@@ -118,6 +118,9 @@ const Analyzer = (() => {
     for (let i = 0; i < gray.data.length; i++) {
       fg.data[i] = gray.data[i] >= p.gray_thresh ? 255 : 0;
     }
+    // 分层掩码：叶色像素 / 根(非叶)像素，供前端按图层开关叠加
+    const leafMask = cv.Mat.zeros(h, w, cv.CV_8U);
+    const rootMask = cv.Mat.zeros(h, w, cv.CV_8U);
     const ks = Math.max(3, p.close_kernel | 0);
     const k = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(ks, ks));
     const anchor = new cv.Point(-1, -1);
@@ -158,10 +161,12 @@ const Analyzer = (() => {
           const isLeaf = S >= p.leaf_sat_min && H >= p.leaf_h_min && H <= p.leaf_h_max;
           if (isLeaf) {
             leaf[yy * bw + xx] = 1; leafCountPx++;
+            leafMask.data[idx] = 255;
             if (leafTop < 0 || gy < leafTop) leafTop = gy;
             if (stemBase < 0 || gy > stemBase) stemBase = gy;
           } else {
             rootCountPx++;
+            rootMask.data[idx] = 255;
             if (rootTip < 0 || gy > rootTip) rootTip = gy;
             if (!rootCols.has(gx)) rootCols.set(gx, []);
             rootCols.get(gx).push(gy);
@@ -222,8 +227,9 @@ const Analyzer = (() => {
 
     return {
       plants, summary, stats: rootStats,
-      report,
-      annotated,
+      report, annotated,
+      base: src.clone(),
+      leafMask, rootMask,
       image_size: [w, h],
       params: p,
       calibration: calibInfo,

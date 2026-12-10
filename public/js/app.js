@@ -7,6 +7,11 @@ let picking = false;
 let debounceTimer = null;
 const excluded = new Set(); // 被排除（不参与统计）的植株 id
 
+// 视窗缩放平移与图层开关
+const view = { zoom: 1, panX: 0, panY: 0 };
+const layers = { bbox: true, leafMask: false, rootMask: false, heightLine: true, label: true, maskAlpha: 60 };
+let cleanCv = null, leafCv = null, rootCv = null; // 原图 1:1 离屏图层（底图/叶mask/根mask）
+
 const $ = id => document.getElementById(id);
 
 // 纳入统计的植株（排除集合之外）
@@ -98,7 +103,8 @@ function runAnalyze() {
   params.calib = activeCalib;
   try {
     lastResult = Analyzer.analyze(imgEl, params);
-    render(lastResult);
+    cleanCv = leafCv = rootCv = null;
+    render(lastResult, true);
   } catch (e) {
     console.error(e);
     $("err").textContent = "分析失败：" + e;
@@ -106,11 +112,93 @@ function runAnalyze() {
 }
 
 // —— 渲染 —— //
-function render(d) {
+function paintMask(canvas, mask, rgb) {
+  const ctx = canvas.getContext("2d");
+  const w = mask.cols, h = mask.rows;
+  const img = ctx.createImageData(w, h);
+  for (let i = 0; i < mask.data.length; i++) {
+    const o = i * 4;
+    if (mask.data[i] === 255) {
+      img.data[o] = rgb[0]; img.data[o + 1] = rgb[1]; img.data[o + 2] = rgb[2]; img.data[o + 3] = 140;
+    } else { img.data[o + 3] = 0; }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+function buildLayers(d) {
+  const [w, h] = d.image_size;
+  cleanCv = document.createElement("canvas"); cleanCv.width = w; cleanCv.height = h;
+  leafCv = document.createElement("canvas"); leafCv.width = w; leafCv.height = h;
+  rootCv = document.createElement("canvas"); rootCv.width = w; rootCv.height = h;
+  cv.imshow(cleanCv, d.base);
+  paintMask(leafCv, d.leafMask, [120, 220, 90]);   // 叶 绿黄
+  paintMask(rootCv, d.rootMask, [90, 170, 255]);    // 根 蓝
+  d.base.delete(); d.leafMask.delete(); d.rootMask.delete();
+}
+
+function fitView() {
   const canvas = $("preview");
-  canvas.width = d.image_size[0];
-  canvas.height = d.image_size[1];
-  cv.imshow(canvas, d.annotated);
+  const cw = canvas.clientWidth, ch = canvas.clientHeight;
+  if (!cw || !ch || !cleanCv) return;
+  const iw = cleanCv.width, ih = cleanCv.height;
+  view.zoom = Math.min(cw / iw, ch / ih);
+  view.panX = (cw - iw * view.zoom) / 2;
+  view.panY = (ch - ih * view.zoom) / 2;
+}
+
+function drawPreview() {
+  const canvas = $("preview");
+  const ctx = canvas.getContext("2d");
+  const cw = canvas.clientWidth, ch = canvas.clientHeight;
+  if (!cw || !ch || !cleanCv) return;
+  if (canvas.width !== cw) { canvas.width = cw; canvas.height = ch; }
+  const iw = cleanCv.width, ih = cleanCv.height;
+  const lw = Math.max(1.2, 2 / view.zoom);
+  const fs = Math.max(11, 13 / view.zoom);
+
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, cw, ch);
+  ctx.translate(view.panX, view.panY);
+  ctx.scale(view.zoom, view.zoom);
+
+  ctx.drawImage(cleanCv, 0, 0, iw, ih);
+  const maskAlpha = layers.maskAlpha / 100;
+  if (layers.leafMask) { ctx.globalAlpha = maskAlpha; ctx.drawImage(leafCv, 0, 0, iw, ih); }
+  if (layers.rootMask) { ctx.globalAlpha = maskAlpha; ctx.drawImage(rootCv, 0, 0, iw, ih); }
+  ctx.globalAlpha = 1;
+
+  lastResult.plants.forEach(p => {
+    const [x, y, bw, bh] = p.bbox;
+    const ex = excluded.has(p.id);
+    const col = p.group === "L" ? "#f5961e" : "#2aa5ff";
+    if (layers.bbox) {
+      ctx.strokeStyle = ex ? "rgba(255,96,96,.9)" : col;
+      ctx.lineWidth = lw;
+      ctx.strokeRect(x, y, bw, bh);
+    }
+    if (layers.label) {
+      ctx.fillStyle = ex ? "#ff6060" : col;
+      ctx.font = fs + "px sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText(`#${p.id} ${p.group}`, x, Math.max(14, y - 6));
+    }
+    if (layers.heightLine) {
+      ctx.strokeStyle = "#4cd97b";
+      ctx.lineWidth = Math.max(1, 1.2 / view.zoom);
+      ctx.beginPath();
+      ctx.moveTo(p.cx, p.leaf_top_y); ctx.lineTo(p.cx, p.root_tip_y); ctx.stroke();
+    }
+    if (ex) {
+      ctx.fillStyle = "rgba(110,120,132,.55)";
+      ctx.fillRect(x, y, bw, bh);
+    }
+  });
+}
+
+function render(d, rebuild = false) {
+  if (rebuild || !cleanCv) buildLayers(d);
+  if (rebuild) fitView();
+  drawPreview();
 
   // 标定徽章
   const cb = d.calibration;
@@ -150,17 +238,6 @@ function render(d) {
       if (e.target.checked) excluded.delete(id); else excluded.add(id);
       refreshAfterExclusion();
     });
-  });
-
-  // 图上把排除株淡化并加红框
-  const ctx = $("preview").getContext("2d");
-  d.plants.forEach(p => {
-    if (!excluded.has(p.id)) return;
-    const [x, y, bw, bh] = p.bbox;
-    ctx.fillStyle = "rgba(110,120,132,.55)";
-    ctx.fillRect(x, y, bw, bh);
-    ctx.strokeStyle = "rgba(255,96,96,.9)"; ctx.lineWidth = 1;
-    ctx.strokeRect(x, y, bw, bh);
   });
 
   $("report").textContent = d.report;
@@ -281,10 +358,12 @@ $("pickTwoBtn").onclick = () => {
 
 $("stage").onclick = e => {
   if (!picking || !imgEl) return;
+  if (dragMoved) { dragMoved = false; return; }
   const canvas = $("preview");
   const rect = canvas.getBoundingClientRect();
-  const x = Math.round((e.clientX - rect.left) * canvas.width / rect.width);
-  const y = Math.round((e.clientY - rect.top) * canvas.height / rect.height);
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  const x = Math.round((mx - view.panX) / view.zoom);
+  const y = Math.round((my - view.panY) / view.zoom);
   pickPoints.push([x, y]);
   if (pickPoints.length === 2) {
     picking = false;
@@ -409,9 +488,119 @@ function pct(b, a) {
   return ((b - a) / a * 100).toFixed(1) + "%";
 }
 
+// —— 视窗缩放 / 平移 / 图层开关 —— //
+let drag = null, dragMoved = false;
+
+function zoomAt(mx, my, factor) {
+  if (!cleanCv) return;
+  const nz = Math.min(8, Math.max(0.2, view.zoom * factor));
+  const ox = (mx - view.panX) / view.zoom, oy = (my - view.panY) / view.zoom;
+  view.zoom = nz;
+  view.panX = mx - ox * nz;
+  view.panY = my - oy * nz;
+  drawPreview();
+}
+
+function bindViewControls() {
+  const canvas = $("preview");
+
+  canvas.addEventListener("wheel", e => {
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    zoomAt(e.clientX - rect.left, e.clientY - rect.top, e.deltaY < 0 ? 1.15 : 1 / 1.15);
+  }, { passive: false });
+
+  canvas.addEventListener("mousedown", e => {
+    drag = { x: e.clientX, y: e.clientY, px: view.panX, py: view.panY };
+    dragMoved = false;
+  });
+  window.addEventListener("mousemove", e => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 3) dragMoved = true;
+    view.panX = drag.px + dx;
+    view.panY = drag.py + dy;
+    drawPreview();
+  });
+  window.addEventListener("mouseup", () => { drag = null; });
+
+  let pinch = null;
+  canvas.addEventListener("touchstart", e => {
+    if (e.touches.length === 2) {
+      const a = e.touches[0], b = e.touches[1];
+      pinch = {
+        d0: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+        mx: (a.clientX + b.clientX) / 2, my: (a.clientY + b.clientY) / 2,
+        panX: view.panX, panY: view.panY, zoom: view.zoom,
+      };
+      drag = null;
+    } else if (e.touches.length === 1) {
+      const t = e.touches[0];
+      drag = { x: t.clientX, y: t.clientY, px: view.panX, py: view.panY };
+      dragMoved = false;
+    }
+  }, { passive: true });
+  canvas.addEventListener("touchmove", e => {
+    if (pinch && e.touches.length === 2) {
+      e.preventDefault();
+      dragMoved = true;
+      const a = e.touches[0], b = e.touches[1];
+      const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      const mx = (a.clientX + b.clientX) / 2, my = (a.clientY + b.clientY) / 2;
+      const nz = Math.min(8, Math.max(0.2, pinch.zoom * d / pinch.d0));
+      const ox = (pinch.mx - pinch.panX) / pinch.zoom, oy = (pinch.my - pinch.panY) / pinch.zoom;
+      view.zoom = nz;
+      view.panX = mx - ox * nz;
+      view.panY = my - oy * nz;
+      drawPreview();
+    } else if (drag && e.touches.length === 1) {
+      e.preventDefault();
+      const t = e.touches[0];
+      if (Math.abs(t.clientX - drag.x) + Math.abs(t.clientY - drag.y) > 3) dragMoved = true;
+      view.panX = drag.px + (t.clientX - drag.x);
+      view.panY = drag.py + (t.clientY - drag.y);
+      drawPreview();
+    }
+  }, { passive: false });
+  canvas.addEventListener("touchend", e => {
+    if (e.touches.length < 2) pinch = null;
+    if (e.touches.length === 0) drag = null;
+  });
+
+  $("zoomIn").onclick = () => {
+    const r = canvas.getBoundingClientRect();
+    zoomAt(r.width / 2, r.height / 2, 1.25);
+  };
+  $("zoomOut").onclick = () => {
+    const r = canvas.getBoundingClientRect();
+    zoomAt(r.width / 2, r.height / 2, 1 / 1.25);
+  };
+  $("zoomFit").onclick = () => { fitView(); drawPreview(); };
+
+  const bind = (id, key) => {
+    $(id).addEventListener("change", e => { layers[key] = e.target.checked; drawPreview(); });
+  };
+  bind("layerBBox", "bbox");
+  bind("layerLeaf", "leafMask");
+  bind("layerRoot", "rootMask");
+  bind("layerLine", "heightLine");
+  bind("layerLabel", "label");
+
+  $("maskAlpha").addEventListener("input", e => {
+    layers.maskAlpha = +e.target.value;
+    drawPreview();
+  });
+
+  // 图层面板折叠：窄屏默认收起，点按钮展开抽屉
+  const panel = $("layerPanel"), toggle = $("panelToggle");
+  if (window.matchMedia("(max-width:600px)").matches) panel.classList.add("collapsed");
+  toggle.onclick = () => panel.classList.toggle("collapsed");
+}
+
 // —— 启动 —— //
 (async function init() {
   buildSliders();
+  bindViewControls();
   await cvReady();
   $("loading").style.display = "none";
 })();

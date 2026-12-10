@@ -35,6 +35,16 @@
   #stage{flex:1 1 0%;min-height:0;position:relative;background:#000;border-radius:10px;overflow:hidden}
   #preview{width:100%;height:100%;display:block;object-fit:contain}
   #stage.pick{cursor:crosshair}
+  .layer-panel{position:absolute;left:8px;top:8px;max-height:calc(100% - 16px);overflow-y:auto;display:flex;flex-direction:column;gap:6px;background:rgba(13,17,22,.85);border:1px solid var(--line);border-radius:10px;padding:8px 10px;z-index:6;font-size:12px}
+  .layer-panel label{display:flex;align-items:center;gap:6px;color:var(--txt);cursor:pointer}
+  .layer-panel input{accent-color:var(--blue)}
+  .panel-toggle{background:#2b3742;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px;cursor:pointer}
+  .panel-body{display:flex;flex-direction:column;gap:6px}
+  .layer-panel.collapsed .panel-body{display:none}
+  .alpha-row{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--sub)}
+  .alpha-row input{flex:1;accent-color:var(--blue)}
+  .view-tools{position:absolute;top:8px;right:8px;display:flex;gap:6px;z-index:6}
+  .view-tools button{padding:6px 11px;font-size:13px;background:#2b3742;color:var(--txt);border:1px solid var(--line);border-radius:8px;cursor:pointer}
 
   /* 下半：独立滚动区 */
   #scrollArea{flex:1 1 0;min-height:0;overflow-y:auto;padding-top:12px}
@@ -85,6 +95,25 @@
       <input type="file" id="file" accept="image/*" capture="environment">
     </div>
     <div id="stage"><canvas id="preview"></canvas>
+      <div class="layer-panel" id="layerPanel">
+        <button class="panel-toggle" id="panelToggle" type="button">图层 ☰</button>
+        <div class="panel-body">
+          <label><input type="checkbox" id="layerBBox" checked> BBox 框</label>
+          <label><input type="checkbox" id="layerLeaf"> 叶 mask</label>
+          <label><input type="checkbox" id="layerRoot"> 根 mask</label>
+          <label><input type="checkbox" id="layerLine" checked> 株高线</label>
+          <label><input type="checkbox" id="layerLabel" checked> 编号标签</label>
+          <div class="alpha-row">
+            <span>mask 透明度</span>
+            <input type="range" id="maskAlpha" min="0" max="100" value="60">
+          </div>
+        </div>
+      </div>
+      <div class="view-tools">
+        <button id="zoomOut" type="button" title="缩小">−</button>
+        <button id="zoomFit" type="button" title="适应窗口">适应</button>
+        <button id="zoomIn" type="button" title="放大">＋</button>
+      </div>
       <div class="err" id="err"></div>
       <div class="ok" id="calibNote"></div>
     </div>

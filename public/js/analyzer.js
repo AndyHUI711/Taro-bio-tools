@@ -6,8 +6,8 @@ const Analyzer = (() => {
 
   function defaultParams() {
     return {
-      gray_thresh: 60,
-      contrast: 100,
+      gray_thresh: 50,
+      contrast: 90,
       close_kernel: 5,
       min_area: 300,
       min_height: 120,
@@ -15,6 +15,10 @@ const Analyzer = (() => {
       leaf_h_min: 18,
       leaf_h_max: 40,
       leaf_min_area: 15,
+      min_skel_len: 40,
+      skel_bridge: 25,
+      spur_len: 8,
+      split_y: 28,
       px_per_mm: 1.0,
       split_x: -1,
       show_measure: true,
@@ -156,6 +160,8 @@ const Analyzer = (() => {
     cv.split(hsv, hsvCh);
 
     const splitX = p.split_x > 0 ? p.split_x : w / 2;
+    // 横向叶/根分界线（按图像高度百分比 0–100）：线以上为叶区，线以下叶色像素忽略、归根
+    const splitY = Math.round(h * (Math.min(100, Math.max(0, p.split_y || 55)) / 100));
     const ppm = p.px_per_mm;
     const plants = [];
 
@@ -179,8 +185,8 @@ const Analyzer = (() => {
           const idx = gy * w + gx;
           if (labels.data32S[idx] !== i) continue;
           const H = hsvCh.get(0).data[idx], S = hsvCh.get(1).data[idx];
-          // 子叶只出现在株体上方：叶色像素限制在 bbox 上半部分，下方茎/根不计入叶掩码
-          const inUpper = gy <= y + bh * 0.55;
+          // 子叶只出现在分界线以上：分界线下方的叶色像素一律忽略，归入茎/根
+          const inUpper = gy <= splitY;
           const isLeaf = inUpper && S >= p.leaf_sat_min && H >= p.leaf_h_min && H <= p.leaf_h_max;
           if (isLeaf) {
             leaf[yy * bw + xx] = 1; leafCountPx++;
@@ -188,9 +194,6 @@ const Analyzer = (() => {
             if (leafTop < 0 || gy < leafTop) leafTop = gy;
             if (stemBase < 0 || gy > stemBase) stemBase = gy;
           } else {
-            rootCountPx++;
-            rootMask.data[idx] = 255;
-            if (rootTip < 0 || gy > rootTip) rootTip = gy;
             rootPts.push([xx, yy]);
           }
         }
@@ -203,15 +206,26 @@ const Analyzer = (() => {
           if (leaf[yy * bw + xx]) leafMat.data[yy * bw + xx] = 255;
       const lc = leafComponentCount(leafMat, p.leaf_min_area);
 
-      // 主根长：先对根掩码做骨架细化（Zhang-Suen），再按骨架 8 邻接边累加长度
-      const skelRes = rootSkeletonLength(rootPts, bw, bh);
-      const rootLen = skelRes.len;
-      // 把骨架点写入全图骨架掩码，供前端作为独立图层叠加显示
-      for (let k = 0; k < skelRes.skel.length; k++) {
-        if (!skelRes.skel[k]) continue;
+      // 主根提取：最长骨架路径视为主根，剔除短侧根/根毛刺；主根面积按主路径带状区域统计
+      const res = rootMainRoot(rootPts, bw, bh, p.min_skel_len, p.skel_bridge, p.spur_len);
+      const rootLen = res.len;
+      rootCountPx = res.mainPx;
+      // 主根带状区域写入根掩码，主路径写入骨架掩码（供前端图层叠加）
+      for (let k = 0; k < res.band.length; k++) {
+        if (!res.band[k]) continue;
+        const gx = x + (k % bw), gy = y + ((k / bw) | 0);
+        rootMask.data[gy * w + gx] = 255;
+      }
+      for (let k = 0; k < res.skel.length; k++) {
+        if (!res.skel[k]) continue;
         const gx = x + (k % bw), gy = y + ((k / bw) | 0);
         rootSkeleton.data[gy * w + gx] = 255;
       }
+      let bandLow = -1;
+      for (let k = 0; k < res.band.length; k++) {
+        if (res.band[k]) { const gy = y + ((k / bw) | 0); if (gy > bandLow) bandLow = gy; }
+      }
+      rootTip = bandLow < 0 ? y + bh - 1 : bandLow;
 
       leafMat.delete();
 
@@ -243,6 +257,7 @@ const Analyzer = (() => {
 
     const summary = summarize(plants, p);
     const rootStats = compareStats(plants, "root_length_px", "px");
+    const leafStats = compareStats(plants, "leaf_area_px", "px");
     const annotated = drawAnnotations(src, plants, p, calibInfo);
     const report = generateReport(
       { summary, stats: rootStats }, p,
@@ -256,7 +271,7 @@ const Analyzer = (() => {
     hsvCh.delete(); k.delete();
 
     return {
-      plants, summary, stats: rootStats,
+      plants, summary, stats: rootStats, leafStats,
       report, annotated,
       base: src.clone(),
       leafMask, rootMask, rootSkeleton,
@@ -277,14 +292,50 @@ const Analyzer = (() => {
     return cnt;
   }
 
-  // 根掩码骨架细化（Zhang-Suen），返回 8 邻接边累加的骨架长度(px)
-  function rootSkeletonLength(pts, bw, bh) {
-    if (!pts.length) return 0;
-    const img = new Uint8Array(bw * bh);
-    pts.forEach(([x, y]) => { img[y * bw + x] = 1; });
+  // 主根提取：Zhang-Suen 细化 → 骨架连通域 → 最长路径（直径）视为主根，
+  // 短侧根与根毛刺不进入主根长度；主根面积按主路径 3×3 带状区域统计。
+  function rootMainRoot(pts, bw, bh, minLen, bridge, spur) {
+    const N = bw * bh;
+    const empty = { len: 0, mainPx: 0, skel: new Uint8Array(N), band: new Uint8Array(N) };
+    if (!pts.length) return empty;
+    const rootImg = new Uint8Array(N);
+    pts.forEach(([x, y]) => { rootImg[y * bw + x] = 1; });
+
+    // 竖向闭运算：桥接中段 ≤bridge px 的竖向断裂（细根/茎被阈值侵蚀或叶色分类切断的缺口），
+    // 避免根骨架上下两段被分开后只保留下半段。
+    const BRIDGE = bridge > 0 ? Math.round(bridge) : 21;
+    const closed = rootImg.slice();
+    for (let x = 0; x < bw; x++) {
+      let last = -1;
+      for (let y = 0; y < bh; y++) {
+        const occ = rootImg[y * bw + x]
+          || (x > 0 && rootImg[y * bw + x - 1])
+          || (x < bw - 1 && rootImg[y * bw + x + 1]);
+        if (occ) {
+          if (last !== -1 && y - last - 1 <= BRIDGE) {
+            for (let yy = last + 1; yy < y; yy++) closed[yy * bw + x] = 1;
+          }
+          last = y;
+        }
+      }
+    }
+
+    // 先 3×3 膨胀闭合 1px 缝隙，避免根骨架在中段被拉断
+    const dil = closed.slice();
+    for (let y = 0; y < bh; y++) {
+      for (let x = 0; x < bw; x++) {
+        if (!closed[y * bw + x]) continue;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx, yy = y + dy;
+          if (xx < 0 || yy < 0 || xx >= bw || yy >= bh) continue;
+          dil[yy * bw + xx] = 1;
+        }
+      }
+    }
 
     // 邻域顺序 P2..P9（上、右上、右、右下、下、左下、左、左上）
     const nb = [[0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1]];
+    const skel = dil.slice();
     let changed = true;
     while (changed) {
       changed = false;
@@ -292,11 +343,11 @@ const Analyzer = (() => {
         const del = [];
         for (let y = 0; y < bh; y++) {
           for (let x = 0; x < bw; x++) {
-            if (!img[y * bw + x]) continue;
+            if (!skel[y * bw + x]) continue;
             const n = new Array(8);
             for (let k = 0; k < 8; k++) {
               const xx = x + nb[k][0], yy = y + nb[k][1];
-              n[k] = (xx < 0 || yy < 0 || xx >= bw || yy >= bh) ? 0 : img[yy * bw + xx];
+              n[k] = (xx < 0 || yy < 0 || xx >= bw || yy >= bh) ? 0 : skel[yy * bw + xx];
             }
             const B = n[0] + n[1] + n[2] + n[3] + n[4] + n[5] + n[6] + n[7];
             if (B < 2 || B > 6) continue;
@@ -310,29 +361,145 @@ const Analyzer = (() => {
             if (cond) del.push([x, y]);
           }
         }
-        if (del.length) { changed = true; del.forEach(([x, y]) => { img[y * bw + x] = 0; }); }
+        if (del.length) { changed = true; del.forEach(([x, y]) => { skel[y * bw + x] = 0; }); }
       }
     }
 
-    // 骨架长度：每条 8 邻接边只计一次（正交 1，对角 √2）
-    const seen = new Set();
-    let len = 0;
-    const dirs = [[1, 0], [0, 1], [1, 1], [1, -1]];
-    for (let y = 0; y < bh; y++) {
-      for (let x = 0; x < bw; x++) {
-        if (!img[y * bw + x]) continue;
-        for (const [dx, dy] of dirs) {
-          const xx = x + dx, yy = y + dy;
-          if (xx < 0 || yy < 0 || xx >= bw || yy >= bh) continue;
-          if (!img[yy * bw + xx]) continue;
-          const k = x + "," + y + "|" + xx + "," + yy;
-          if (seen.has(k)) continue;
-          seen.add(k);
-          len += (dx !== 0 && dy !== 0) ? Math.SQRT2 : 1;
+    const neighbors = i => {
+      const x = i % bw, y = (i / bw) | 0, out = [];
+      for (const [dx, dy] of nb) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= bw || yy >= bh) continue;
+        const j = yy * bw + xx;
+        if (skel[j]) out.push(j);
+      }
+      return out;
+    };
+
+    // 毛刺短刺剪枝：从端点沿侧枝走到分叉点，分支长度 ≤spur 的短刺整段剔除，保留主根骨干
+    function pruneSpurs() {
+      if (!spur || spur <= 0) return;
+      for (let round = 0; round < 5; round++) {
+        const endpoints = [];
+        for (let i = 0; i < N; i++) {
+          if (skel[i] && neighbors(i).length === 1) endpoints.push(i);
         }
+        if (!endpoints.length) break;
+        const toDel = new Uint8Array(N);
+        let removed = false;
+        for (const ep of endpoints) {
+          const chain = [ep];
+          let cur = ep, prev = -1, guard = 0;
+          while (guard++ < spur + 3) {
+            const ns = neighbors(cur).filter(j => j !== prev);
+            if (!ns.length) break;
+            const nxt = ns[0];
+            chain.push(nxt);
+            if (neighbors(nxt).length >= 3) break; // 到达分叉点，保留该点
+            prev = cur; cur = nxt;
+          }
+          if (chain.length - 1 <= spur) {
+            for (let k = 0; k < chain.length; k++) {
+              const px = chain[k];
+              if (k === chain.length - 1 && neighbors(px).length >= 3) continue;
+              toDel[px] = 1;
+            }
+            removed = true;
+          }
+        }
+        if (!removed) break;
+        for (let i = 0; i < N; i++) if (toDel[i]) skel[i] = 0;
       }
     }
-    return { len, skel: img };
+    pruneSpurs();
+
+    // 骨架连通域分组
+    const compLabel = new Int32Array(N).fill(-1);
+    const comps = [];
+    let cc = 0;
+    for (let i = 0; i < N; i++) {
+      if (!skel[i] || compLabel[i] !== -1) continue;
+      const q = [i]; compLabel[i] = cc; const px = [i];
+      while (q.length) {
+        const c = q.pop();
+        for (const j of neighbors(c)) { if (compLabel[j] === -1) { compLabel[j] = cc; q.push(j); px.push(j); } }
+      }
+      comps.push({ px }); cc++;
+    }
+
+    // 单连通域内两次 BFS 求直径（最长骨架路径）
+    const bfs = src => {
+      const parent = new Int32Array(N).fill(-1); parent[src] = src;
+      const dist = new Int32Array(N).fill(-1); dist[src] = 0;
+      const q = [src]; let far = src;
+      while (q.length) {
+        const c = q.shift();
+        for (const j of neighbors(c)) {
+          if (parent[j] === -1) { parent[j] = c; dist[j] = dist[c] + 1; q.push(j); if (dist[j] > dist[far]) far = j; }
+        }
+      }
+      return { far, parent };
+    };
+    const diamLen = pixels => {
+      if (pixels.length === 1) return 1;
+      const b1 = bfs(pixels[0]); const b2 = bfs(b1.far);
+      let cur = b2.far, edges = 0;
+      while (cur !== b1.far) { cur = b2.parent[cur]; if (cur === -1) break; edges++; }
+      return edges;
+    };
+
+    comps.forEach(c => {
+      let top = N, bottom = -1;
+      c.px.forEach(i => { const y = (i / bw) | 0; if (y < top) top = y; if (y > bottom) bottom = y; });
+      c.top = top; c.bottom = bottom; c.span = bottom - top; c.len = diamLen(c.px);
+    });
+
+    // 长度过滤：剔除过短的根毛 / 碎段；再按纵向跨度、最长路径选主根
+    const minL = minLen > 0 ? minLen : 10;
+    let survivors = comps.filter(c => c.len >= minL || c.px.length >= 10);
+    if (!survivors.length) survivors = comps;
+    survivors.sort((a, b) => (b.span - a.span) || (b.len - a.len));
+    const main = survivors[0];
+    const mainPxs = main.px;
+
+    const endpoints = mainPxs.filter(i => neighbors(i).length === 1);
+
+    // 两次 BFS 求主根最长路径
+    let path = [];
+    if (mainPxs.length) {
+      const start = endpoints.length ? endpoints[0] : mainPxs[0];
+      const b1 = bfs(start);
+      const b2 = bfs(b1.far);
+      let cur = b2.far;
+      while (cur !== b1.far) { path.push(cur); cur = b2.parent[cur]; if (cur === -1) break; }
+      path.push(b1.far);
+    }
+
+    const mainSet = new Uint8Array(N);
+    for (const i of path) mainSet[i] = 1;
+
+    let len = 0;
+    for (let k = 0; k < path.length - 1; k++) {
+      const a = path[k], b = path[k + 1];
+      const ax = a % bw, ay = (a / bw) | 0, bx = b % bw, by = (b / bw) | 0;
+      len += (Math.abs(ax - bx) === 1 && Math.abs(ay - by) === 1) ? Math.SQRT2 : 1;
+    }
+    if (mainPxs.length === 1) len = 1;
+
+    // 主路径 3×3 带状区域
+    const band = new Uint8Array(N);
+    for (const i of path) {
+      const x = i % bw, y = (i / bw) | 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= bw || yy >= bh) continue;
+        band[yy * bw + xx] = 1;
+      }
+    }
+    let mainPx = 0;
+    for (const [x, y] of pts) { if (band[y * bw + x]) mainPx++; }
+
+    return { len: +len.toFixed(1), mainPx, skel: mainSet, band };
   }
 
   function summarize(plants, p) {
@@ -466,7 +633,7 @@ const Analyzer = (() => {
   function drawAnnotations(src, plants, p, calib) {
     const canvas = src.clone();
     const W = canvas.cols, H = canvas.rows;
-    const colors = { L: [255, 150, 0, 255], R: [0, 165, 255, 255] }; // BGR + alpha
+    const colors = { L: [191, 212, 45, 255], R: [35, 166, 245, 255] }; // BGR + alpha：L 蓝绿 teal，R 暖橙
     const clampI = (v, lo, hi) => Math.round(Math.min(hi, Math.max(lo, Number.isFinite(v) ? v : lo)));
     plants.forEach(pl => {
       const [x0, y0, bw, bh] = pl.bbox;
@@ -486,6 +653,10 @@ const Analyzer = (() => {
           cv.FONT_HERSHEY_SIMPLEX, 0.4, [230, 230, 230, 255], 1, cv.LINE_AA);
       }
     });
+    // 叶/根横向分界线（可调）
+    const sy = Math.round(H * (Math.min(100, Math.max(0, p.split_y || 55)) / 100));
+    cv.rectangle(canvas, new cv.Point(0, sy), new cv.Point(W - 1, sy), [200, 0, 200, 255], 1);
+
     // 标定参考线（用细矩形代替 line，规避绑定兼容问题）
     if (calib && calib.p1 && calib.p2) {
       const a = calib.p1, b = calib.p2;
@@ -506,46 +677,37 @@ const Analyzer = (() => {
     const s = result.summary;
     if (s.ALL.count === 0) return "未检测到幼苗，请调整前景阈值或最小面积后重试。";
     const L = s.L, R = s.R;
+    const st = result.stats;
     const lines = [];
     lines.push("【幼苗发芽观察记录】");
-    lines.push(`共检测到 ${s.ALL.count} 株幼苗（左组 ${L.count || 0} 株 / 右组 ${R.count || 0} 株）。`);
+    lines.push(`共检测到 ${s.ALL.count} 株幼苗（${condL} ${L.count || 0} 株 / ${condR} ${R.count || 0} 株）。`);
 
-    function cmp(metric, name, unit = "px") {
-      if (!(metric in L) || !(metric in R)) return;
-      const a = L[metric], b = R[metric];
-      if (!a) return;
-      const diff = (b - a) / a * 100;
-      const dir = diff > 0 ? "长于" : "短于";
-      lines.push(`· 平均${name}：${condL} ${a.toFixed(1)}${unit}，${condR} ${b.toFixed(1)}${unit}，${condR} ${dir}${condL} ${Math.abs(diff).toFixed(1)}%。`);
+    // 组内描述：各组主根长 均值 ± 样本标准差（不涉及组间比较）
+    if (st && st.L.n > 0 && st.R.n > 0) {
+      lines.push(`· 组内主根长：${condL} ${st.L.mean} ± ${st.L.std} px（n=${st.L.n}）；${condR} ${st.R.mean} ± ${st.R.std} px（n=${st.R.n}）。`);
     }
-    cmp("root_length_px", "主根长");
-    cmp("height_px", "株高");
-    cmp("leaf_area_px", "叶面积");
-    cmp("root_area_px", "根面积");
-    if (L.mean_leaf_count && R.mean_leaf_count) {
-      lines.push(`· 平均叶块数：${condL} ${L.mean_leaf_count.toFixed(2)}，${condR} ${R.mean_leaf_count.toFixed(2)}。`);
-    }
-    const st = result.stats;
+
+    // 组间比较：主根长与叶面积，Welch 双侧 t 检验
+    let concl = "两组主根长数据不足，无法比较。";
     if (st && st.p != null) {
       const sigText = st.sig === "ns" ? "差异不显著"
         : st.sig === "*" ? "差异显著"
         : st.sig === "**" ? "差异高度显著" : "差异极显著";
-      lines.push(`· 主根长组间检验：${st.method}，p=${st.p}（${st.sig}），${sigText}。`);
+      lines.push(`· 主根长组间比较：${st.method}，t=${st.t}，df=${st.df}，p=${st.p}（${st.sig}），${sigText}。`);
+      if (L.root_length_px && R.root_length_px) {
+        const diff = (R.root_length_px - L.root_length_px) / L.root_length_px * 100;
+        const dir = diff > 0 ? "长于" : "短于";
+        concl = `${condR}主根长${dir}${condL} ${Math.abs(diff).toFixed(1)}%。`;
+        if (st.sig === "ns") concl += "组间主根长差异不显著。";
+      }
     }
-
-    const judge = ["height_px", "leaf_area_px", "root_area_px", "root_length_px"];
-    let winR = 0, winL = 0;
-    judge.forEach(m => {
-      if (!(m in L) || !(m in R)) return;
-      if (R[m] > L[m] * 1.05) winR++;
-      else if (L[m] > R[m] * 1.05) winL++;
-    });
-    let concl;
-    if (winR >= 3) concl = `综合多项指标，${condR}整体长势优于${condL}。`;
-    else if (winL >= 3) concl = `综合多项指标，${condL}整体长势优于${condR}。`;
-    else if (winR > winL) concl = `${condR}部分指标略优，但两组总体差异不大。`;
-    else if (winL > winR) concl = `${condL}部分指标略优，但两组总体差异不大。`;
-    else concl = "两组长势相近，差异不明显。";
+    const lt = result.leafStats;
+    if (lt && lt.L.n > 0 && lt.R.n > 0 && lt.p != null) {
+      const sigTextLeaf = lt.sig === "ns" ? "差异不显著"
+        : lt.sig === "*" ? "差异显著"
+        : lt.sig === "**" ? "差异高度显著" : "差异极显著";
+      lines.push(`· 叶面积组间比较：${lt.method}，t=${lt.t}，df=${lt.df}，p=${lt.p}（${lt.sig}），${sigTextLeaf}。`);
+    }
     lines.push("结论：" + concl);
     return lines.join("\n");
   }

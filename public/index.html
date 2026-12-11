@@ -6,99 +6,129 @@
 <title>幼苗图像分析</title>
 <style>
   :root{
-    --bg:#0f1419; --card:#1a222b; --line:#2c3945; --txt:#e8eef2;
-    --sub:#9db2bf; --blue:#3fa9f5; --orange:#f5a623; --green:#4cd97b;
+    --bg:#0b1416; --card:#11211f; --line:#1e3835; --txt:#e7f3f0; --sub:#8fb6b0;
+    --teal:#14b8a6; --teal-2:#2dd4bf; --teal-deep:#0f766e; --teal-dim:#16302c;
+    --accent:#f5a623; --green:#4cd97b; --danger:#ff6b6b;
   }
   *{box-sizing:border-box;margin:0;padding:0}
   html,body{height:100%}
-  body{background:var(--bg);color:var(--txt);font-family:-apple-system,"PingFang SC",Roboto,sans-serif;padding:12px;max-width:1100px;margin:0 auto;display:flex;flex-direction:column;overflow:hidden}
-  h1{font-size:18px;margin-bottom:4px}
+  body{background:radial-gradient(1200px 600px at 80% -10%,#132824 0%,var(--bg) 55%);color:var(--txt);font-family:-apple-system,"PingFang SC",Roboto,sans-serif;padding:12px;max-width:1100px;margin:0 auto;display:flex;flex-direction:column;overflow:hidden;touch-action:manipulation}
+  h1{font-size:18px;margin-bottom:4px;display:flex;align-items:center;gap:8px}
+  h1 .ico{color:var(--teal-2)}
   .hint{color:var(--sub);font-size:12px;margin-bottom:8px}
   .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:14px}
   .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
   label{font-size:12px;color:var(--sub)}
-  input[type=text],input[type=number]{background:#0d1116;border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:8px;font-size:14px}
+  input[type=text],input[type=number]{background:#0d1a18;border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:10px;font-size:14px;min-height:44px}
   .cond{flex:1;min-width:120px}
   .cond input{width:100%;margin-top:4px}
   .btns{display:flex;gap:10px;flex-wrap:wrap;margin-top:8px}
-  button{background:var(--blue);color:#fff;border:none;border-radius:10px;padding:12px 16px;font-size:15px;cursor:pointer;text-align:center}
-  button.secondary{background:#2b3742}
-  button.ghost{background:transparent;border:1px solid var(--line);color:var(--sub)}
+
+  /* 图标（react-icons/feather 同款线描） */
+  .ico{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+  button{display:inline-flex;align-items:center;justify-content:center;gap:7px;background:linear-gradient(135deg,var(--teal),var(--teal-deep));color:#fff;border:none;border-radius:12px;padding:11px 15px;font-size:14px;font-weight:500;cursor:pointer;text-align:center;min-height:44px;box-shadow:0 4px 14px rgba(20,184,166,.25);transition:filter .15s,transform .1s}
+  button:active{transform:scale(.97)}
+  button.secondary{background:var(--teal-dim);border:1px solid var(--line);color:var(--txt);box-shadow:none}
+  button.ghost{background:transparent;border:1px solid var(--line);color:var(--sub);box-shadow:none}
+  button.ghost:hover{border-color:var(--teal);color:var(--teal-2)}
   button:disabled{opacity:.4;cursor:not-allowed}
   input[type=file]{display:none}
 
-  /* 上半：固定图像区（占 1/2 屏，不随下方滚动） */
-  #imagePanel{flex:1 1 0;min-height:0;display:flex;flex-direction:column;gap:8px;overflow:hidden}
+  /* 上半：图像区高度为下方面板的 2.5 倍，不随下方滚动 */
+  #imagePanel{flex:2.5 1 0;min-height:0;display:flex;flex-direction:column;gap:8px;overflow:hidden}
   #toprow{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
   #toprow .cond{flex:1;min-width:0}
-  #toprow button{padding:10px 14px;font-size:14px;white-space:nowrap}
-  #stage{flex:1 1 0%;min-height:0;position:relative;background:#000;border-radius:10px;overflow:hidden}
+  #toprow button{padding:10px 13px;font-size:13px;white-space:nowrap}
+  #stage{flex:1 1 0%;min-height:0;position:relative;background:#000;border-radius:12px;overflow:hidden}
   #preview{width:100%;height:100%;display:block;object-fit:contain}
+  #imagePanel.collapsed{flex:0 1 auto}
+  #imagePanel.collapsed #stage{display:none}
   #stage.pick{cursor:crosshair}
-  .layer-panel{position:absolute;left:8px;top:8px;max-height:calc(100% - 16px);overflow-y:auto;display:flex;flex-direction:column;gap:6px;background:rgba(13,17,22,.85);border:1px solid var(--line);border-radius:10px;padding:8px 10px;z-index:6;font-size:12px}
+  .layer-panel{position:absolute;left:8px;top:8px;max-height:calc(100% - 16px);overflow-y:auto;display:flex;flex-direction:column;gap:6px;background:rgba(13,26,24,.9);border:1px solid var(--line);border-radius:12px;padding:8px 10px;z-index:6;font-size:12px}
   .layer-panel label{display:flex;align-items:center;gap:6px;color:var(--txt);cursor:pointer}
-  .layer-panel input{accent-color:var(--blue)}
-  .panel-toggle{background:#2b3742;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px;cursor:pointer}
+  .layer-panel input{accent-color:var(--teal)}
+  .panel-toggle{background:var(--teal-dim);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:7px 10px;font-size:12px;box-shadow:none}
   .panel-body{display:flex;flex-direction:column;gap:6px}
   .layer-panel.collapsed .panel-body{display:none}
   .alpha-row{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--sub)}
-  .alpha-row input{flex:1;accent-color:var(--blue)}
+  .alpha-row input{flex:1;accent-color:var(--teal)}
   .view-tools{position:absolute;top:8px;right:8px;display:flex;gap:6px;z-index:6}
-  .view-tools button{padding:6px 11px;font-size:13px;background:#2b3742;color:var(--txt);border:1px solid var(--line);border-radius:8px;cursor:pointer}
+  .view-tools button{padding:7px 10px;font-size:13px;background:var(--teal-dim);color:var(--txt);border:1px solid var(--line);border-radius:10px;box-shadow:none;min-height:38px}
 
   /* 下半：独立滚动区 */
   #scrollArea{flex:1 1 0;min-height:0;overflow-y:auto;padding-top:12px}
   .slider{margin:10px 0}
   .slider .top{display:flex;justify-content:space-between;font-size:12px;color:var(--sub);margin-bottom:4px}
   .slider .top b{color:var(--txt)}
-  input[type=range]{width:100%;accent-color:var(--blue)}
-  details summary{cursor:pointer;font-size:14px;color:var(--txt);margin-bottom:6px}
+  input[type=range]{width:100%;accent-color:var(--teal)}
+  details summary{cursor:pointer;font-size:14px;color:var(--txt);margin-bottom:6px;display:flex;align-items:center;gap:7px}
+  details summary .ico{color:var(--teal-2)}
   .cards{display:flex;gap:10px;flex-wrap:wrap}
   .stat{flex:1;min-width:150px;border:1px solid var(--line);border-radius:12px;padding:12px}
   .stat h3{font-size:13px;color:var(--sub);margin-bottom:8px}
-  .stat.L{border-top:3px solid var(--blue)}
-  .stat.R{border-top:3px solid var(--orange)}
+  .stat.L{border-top:3px solid var(--teal-2)}
+  .stat.R{border-top:3px solid var(--accent)}
   .kv{display:flex;justify-content:space-between;font-size:12px;margin:4px 0;color:var(--sub)}
   .kv b{color:var(--txt)}
   table{width:100%;border-collapse:collapse;font-size:12px}
   th,td{padding:8px 6px;border-bottom:1px solid var(--line);text-align:center}
   th{color:var(--sub);font-weight:500}
-  .tagL{color:var(--blue)} .tagR{color:var(--orange)}
+  .tagL{color:var(--teal-2)} .tagR{color:var(--accent)}
   tr.excluded td{color:#6b7885;opacity:.55;text-decoration:line-through}
   tr.excluded td:first-child{text-decoration:none}
-  #report{background:#0d1116;border:1px solid var(--line);border-radius:10px;padding:12px;font-size:13px;line-height:1.8;white-space:pre-wrap}
-  .err,.ok{position:absolute;left:10px;right:10px;bottom:8px;margin:0;z-index:5;background:rgba(13,17,22,.82);border-radius:8px;padding:6px 10px;font-size:12px;line-height:1.4}
-  .err{color:#ff6b6b}
+  #report{background:#0d1a18;border:1px solid var(--line);border-radius:10px;padding:12px;font-size:13px;line-height:1.8;white-space:pre-wrap}
+  .err,.ok{position:absolute;left:10px;right:10px;bottom:8px;margin:0;z-index:5;background:rgba(13,26,24,.88);border-radius:8px;padding:6px 10px;font-size:12px;line-height:1.4}
+  .err{color:var(--danger)}
   .ok{color:var(--green)}
   .toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
-  .toolbar button{padding:8px 12px;font-size:13px}
+  .toolbar button{padding:9px 12px;font-size:13px;flex:1 1 auto}
   .calib-row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:8px 0}
   .calib-row input{width:110px}
-  .badge{display:inline-block;background:#0d1116;border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px;color:var(--sub)}
+  .badge{display:inline-block;background:#0d1a18;border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px;color:var(--sub)}
   .badge b{color:var(--txt)}
-  #rootChart{width:100%;height:auto;display:block;background:#0d1116;border:1px solid var(--line);border-radius:10px}
+  #rootChart,#leafChart{width:100%;height:auto;display:block;background:#0d1a18;border:1px solid var(--line);border-radius:10px}
   .chart-note{color:var(--sub);font-size:11px;margin-top:6px;line-height:1.6}
-  #loading{position:fixed;inset:0;background:rgba(15,20,25,.92);display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;z-index:99}
-  .spin{width:22px;height:22px;border:3px solid var(--line);border-top-color:var(--blue);border-radius:50%;animation:sp 1s linear infinite}
+  #loading{position:fixed;inset:0;background:rgba(11,20,22,.94);display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;z-index:99}
+  .spin{width:22px;height:22px;border:3px solid var(--line);border-top-color:var(--teal-2);border-radius:50%;animation:sp 1s linear infinite}
   @keyframes sp{to{transform:rotate(360deg)}}
-  @media(max-width:600px){.stat{min-width:120px}}
+
+  /* 手机端优化 */
+  @media(max-width:600px){
+    body{padding:10px}
+    h1{font-size:16px}
+    .card{padding:12px;margin-bottom:12px;border-radius:12px}
+    #toprow{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+    #toprow .cond{min-width:0}
+    #toprow button{width:100%}
+    #toprow .cond:nth-child(1){grid-column:1}
+    #toprow .cond:nth-child(2){grid-column:2}
+    .calib-row{flex-direction:column;align-items:stretch}
+    .calib-row input{width:100%}
+    .calib-row button{width:100%}
+    .toolbar{flex-direction:column}
+    .toolbar button{width:100%}
+    .stat{min-width:130px;flex:1 1 45%}
+    input[type=text],input[type=number],button{font-size:14px}
+    .layer-panel{max-width:78%}
+  }
 </style>
 </head>
 <body>
   <div id="imagePanel">
-    <h1>🌱 幼苗图像分析</h1>
+    <h1><svg class="ico" viewBox="0 0 24 24"><path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/></svg> 幼苗图像分析</h1>
     <div id="toprow">
       <div class="cond"><label>左组</label><input type="text" id="condL" value="对照组"></div>
       <div class="cond"><label>右组</label><input type="text" id="condR" value="处理组"></div>
-      <button id="cameraBtn">📷 拍照</button>
-      <button class="secondary" id="pickBtn">🖼️ 相册选图</button>
-      <button class="secondary" id="analyzeBtn">🔄 重新分析</button>
+      <button id="cameraBtn"><svg class="ico" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>拍照</button>
+      <button class="secondary" id="pickBtn"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>相册选图</button>
+      <button class="secondary" id="analyzeBtn"><svg class="ico" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.5 15a9 9 0 1 1-2-9.4L23 10"/></svg>重新分析</button>
+      <button class="secondary" id="stageToggle" type="button"><svg class="ico" viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"/></svg><span id="stageToggleLabel">折叠主图</span></button>
       <input type="file" id="fileCamera" accept="image/*" capture="environment">
       <input type="file" id="fileGallery" accept="image/*">
     </div>
     <div id="stage"><canvas id="preview"></canvas>
       <div class="layer-panel" id="layerPanel">
-        <button class="panel-toggle" id="panelToggle" type="button">图层 ☰</button>
+        <button class="panel-toggle" id="panelToggle" type="button"><svg class="ico" viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>图层</button>
         <div class="panel-body">
           <label><input type="checkbox" id="layerBBox" checked> BBox 框</label>
           <label><input type="checkbox" id="layerLeaf"> 叶 mask</label>
@@ -113,9 +143,9 @@
         </div>
       </div>
       <div class="view-tools">
-        <button id="zoomOut" type="button" title="缩小">−</button>
-        <button id="zoomFit" type="button" title="适应窗口">适应</button>
-        <button id="zoomIn" type="button" title="放大">＋</button>
+        <button id="zoomOut" type="button" title="缩小"><svg class="ico" viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
+        <button id="zoomFit" type="button" title="适应窗口"><svg class="ico" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg></button>
+        <button id="zoomIn" type="button" title="放大"><svg class="ico" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
       </div>
       <div class="err" id="err"></div>
       <div class="ok" id="calibNote"></div>
@@ -125,18 +155,18 @@
   <div id="scrollArea">
     <div class="card">
       <details open>
-        <summary>📏 标尺标定（可选，用于换算毫米）</summary>
+        <summary><svg class="ico" viewBox="0 0 24 24"><path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.4 2.4 0 0 1 0-3.4l2.6-2.6a2.4 2.4 0 0 1 3.4 0z"/><path d="m14.5 12.5 2-2"/><path d="m11.5 9.5 2-2"/><path d="m8.5 6.5 2-2"/><path d="m17.5 15.5 2-2"/></svg>标尺标定（可选，用于换算毫米）</summary>
         <div class="calib-row">
-          <button class="secondary" id="pickTwoBtn">① 在图上点取两点</button>
+          <button class="secondary" id="pickTwoBtn"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="22" y1="12" x2="18" y2="12"/><line x1="6" y1="12" x2="2" y2="12"/><line x1="12" y1="6" x2="12" y2="2"/><line x1="12" y1="22" x2="12" y2="18"/></svg>① 在图上点取两点</button>
           <label>参考线实际长度(mm)</label>
           <input type="number" id="realMm" placeholder="如 10" step="0.1">
-          <button class="ghost" id="applyTwoBtn">应用两点标定</button>
+          <button class="ghost" id="applyTwoBtn"><svg class="ico" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>应用两点标定</button>
         </div>
         <div class="calib-row">
-          <button class="secondary" id="coinBtn">② 自动检测硬币标定</button>
+          <button class="secondary" id="coinBtn"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>② 自动检测硬币标定</button>
           <label>硬币直径(mm)</label>
           <input type="number" id="coinDia" placeholder="如 25" step="0.1" value="25">
-          <button class="ghost" id="resetCalibBtn">重置为像素</button>
+          <button class="ghost" id="resetCalibBtn"><svg class="ico" viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>重置为像素</button>
         </div>
         <div class="badge" id="calibBadge">当前比例尺：<b id="ppmText">1.0 px/mm（未标定）</b></div>
       </details>
@@ -144,31 +174,32 @@
 
     <div class="card">
       <details open>
-        <summary>⚙️ 调参（阈值 / 颜色）</summary>
+        <summary><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>调参（阈值 / 颜色）</summary>
         <div id="sliders"></div>
       </details>
     </div>
 
     <div class="card">
       <div class="toolbar">
-        <button class="ghost" id="dlImg">⬇️ 标注图 PNG</button>
-        <button class="ghost" id="dlCsv">⬇️ 数据表 CSV</button>
-        <button id="dlXlsx">⬇️ 导出 Excel</button>
-        <button class="ghost" id="restoreBtn">♻️ 恢复全部单株</button>
+        <button class="ghost" id="dlImg"><svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>标注图 PNG</button>
+        <button class="ghost" id="dlCsv"><svg class="ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>数据表 CSV</button>
+        <button id="dlXlsx"><svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>导出 Excel</button>
+        <button class="ghost" id="restoreBtn"><svg class="ico" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 15.5-6.3L21 10"/><path d="M21 3v7h-7"/><path d="M21 12a9 9 0 0 1-15.5 6.3L3 14"/><path d="M3 21v-7h7"/></svg>恢复全部单株</button>
       </div>
       <div class="cards" id="summary"></div>
     </div>
 
     <div class="card">
       <div class="toolbar">
-        <button class="ghost" id="dlChart">⬇️ 统计图 PNG</button>
+        <button class="ghost" id="dlChart"><svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="16"/></svg>统计图 PNG</button>
       </div>
       <canvas id="rootChart" width="560" height="380"></canvas>
-      <div class="chart-note">误差棒为样本标准差（SD）；组间比较采用 Welch t 检验（双侧）。显著性：ns p≥0.05，* p&lt;0.05，** p&lt;0.01，*** p&lt;0.001。勾选/取消明细行可纳入或排除单株。</div>
+      <canvas id="leafChart" width="560" height="320" style="margin-top:14px"></canvas>
+      <div class="chart-note">误差棒为样本标准差（SD，组内）；主根长与叶面积均做 Welch 双侧 t 检验。显著性：ns p≥0.05，* p&lt;0.05，** p&lt;0.01，*** p&lt;0.001。勾选/取消明细行可纳入或排除单株。</div>
     </div>
 
     <div class="card">
-      <h3 style="font-size:14px;margin-bottom:10px">📋 单株明细（取消勾选即排除，不参与统计）</h3>
+      <h3 style="font-size:14px;margin-bottom:10px;display:flex;align-items:center;gap:7px"><svg class="ico" viewBox="0 0 24 24" style="color:var(--teal-2)"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg>单株明细（取消勾选即排除，不参与统计）</h3>
       <div style="overflow-x:auto"><table id="tbl">
         <thead><tr>
           <th>纳入</th><th>#</th><th>组</th><th>株高 px</th><th>根长 px</th><th>叶面积 px</th>
@@ -179,7 +210,7 @@
     </div>
 
     <div class="card">
-      <h3 style="font-size:14px;margin-bottom:10px">📝 观察记录 / 结果分析</h3>
+      <h3 style="font-size:14px;margin-bottom:10px;display:flex;align-items:center;gap:7px"><svg class="ico" viewBox="0 0 24 24" style="color:var(--teal-2)"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>观察记录 / 结果分析</h3>
       <div id="report">上传图片后自动生成。</div>
     </div>
   </div>
@@ -188,7 +219,7 @@
 
   <script src="/lib/opencv.js"></script>
   <script src="/lib/xlsx.full.min.js"></script>
-  <script src="/js/analyzer.js?v=4"></script>
-  <script src="/js/app.js?v=4"></script>
+  <script src="/js/analyzer.js?v=14"></script>
+  <script src="/js/app.js?v=14"></script>
 </body>
 </html>

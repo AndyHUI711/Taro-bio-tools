@@ -1,6 +1,7 @@
 /* 前端交互：图片载入、调参、标定、渲染、导出（CSV / Excel / PNG） */
 let imgEl = null;          // 已加载的 HTMLImageElement
 let lastResult = null;
+let lastParams = null;     // 最近一次分析参数（供实时绘制分界线等）
 let activeCalib = null;    // 当前标定配置
 let pickPoints = [];       // 两点标定暂存
 let picking = false;
@@ -30,6 +31,10 @@ const SLIDERS = [
   ["leaf_h_min",   "叶色相下限",     "int",   10, 30,  1],
   ["leaf_h_max",   "叶色相上限",     "int",   30, 50,  1],
   ["leaf_min_area","子叶最小面积",   "int",   5,  80,  1],
+  ["min_skel_len", "骨架最短长度(px)","int",   3,  80,  1],
+  ["skel_bridge",  "骨架桥接间距(px)","int",   3,  60,  1],
+  ["spur_len",     "毛刺剪枝长度(px)","int",   0,  40,  1],
+  ["split_y",      "叶/根分界线(%)",  "int",  10,  90,  1],
   ["split_x",      "分组分界x(-1中线)","int", -1, 2000, 10],
 ];
 
@@ -106,6 +111,7 @@ function runAnalyze() {
   params.cond_l = $("condL").value;
   params.cond_r = $("condR").value;
   params.calib = activeCalib;
+  lastParams = params;
   try {
     lastResult = Analyzer.analyze(imgEl, params);
     cleanCv = leafCv = rootCv = skelCv = null;
@@ -139,7 +145,7 @@ function buildLayers(d) {
   // 干净底图直接从原始图片元素绘制，绕过 OpenCV 通道顺序，保证 RGB 颜色正确
   cleanCv.getContext("2d").drawImage(imgEl, 0, 0, w, h);
   paintMask(leafCv, d.leafMask, [120, 220, 90]);   // 叶 绿黄
-  paintMask(rootCv, d.rootMask, [90, 170, 255]);    // 根 蓝
+  paintMask(rootCv, d.rootMask, [45, 212, 191]);    // 根 蓝绿 teal
   paintMask(skelCv, d.rootSkeleton, [255, 84, 84]);  // 骨架 亮红
   d.base.delete(); d.leafMask.delete(); d.rootMask.delete(); d.rootSkeleton.delete();
 }
@@ -170,6 +176,17 @@ function drawPreview() {
   ctx.scale(view.zoom, view.zoom);
 
   ctx.drawImage(cleanCv, 0, 0, iw, ih);
+
+  // 叶/根分界线（实时绘制，跟随缩放平移）
+  if (lastParams) {
+    const syPct = Math.min(100, Math.max(0, parseInt(lastParams.split_y, 10) || 55));
+    const sy = Math.round(ih * syPct / 100);
+    ctx.strokeStyle = "rgba(200, 0, 200, .85)";
+    ctx.lineWidth = Math.max(1, 1.2 / view.zoom);
+    ctx.beginPath();
+    ctx.moveTo(0, sy); ctx.lineTo(iw, sy); ctx.stroke();
+  }
+
   const maskAlpha = layers.maskAlpha / 100;
   if (layers.leafMask) { ctx.globalAlpha = maskAlpha; ctx.drawImage(leafCv, 0, 0, iw, ih); }
   if (layers.rootMask) { ctx.globalAlpha = maskAlpha; ctx.drawImage(rootCv, 0, 0, iw, ih); }
@@ -179,7 +196,7 @@ function drawPreview() {
   lastResult.plants.forEach(p => {
     const [x, y, bw, bh] = p.bbox;
     const ex = excluded.has(p.id);
-    const col = p.group === "L" ? "#f5961e" : "#2aa5ff";
+    const col = p.group === "L" ? "#2dd4bf" : "#f5a623";
     if (layers.bbox) {
       ctx.strokeStyle = ex ? "rgba(255,96,96,.9)" : col;
       ctx.lineWidth = lw;
@@ -251,6 +268,7 @@ function render(d, rebuild = false) {
 
   $("report").textContent = d.report;
   drawRootChart(d);
+  drawLeafChart(d);
 }
 
 // 排除/恢复后基于纳入植株重算汇总、检验与报告
@@ -260,6 +278,7 @@ function refreshAfterExclusion() {
   const p = lastResult.params;
   lastResult.summary = Analyzer.summarize(filtered, p);
   lastResult.stats = Analyzer.compareStats(filtered, "root_length_px", "px");
+  lastResult.leafStats = Analyzer.compareStats(filtered, "leaf_area_px", "px");
   lastResult.report = Analyzer.generateReport(
     { summary: lastResult.summary, stats: lastResult.stats }, p,
     $("condL").value, $("condR").value
@@ -309,7 +328,7 @@ function drawRootChart(d) {
   ctx.restore();
 
   const groups = [
-    { g: s.L, name: nameL, color: "#3fa9f5", cx: padL + plotW * 0.28 },
+    { g: s.L, name: nameL, color: "#14b8a6", cx: padL + plotW * 0.28 },
     { g: s.R, name: nameR, color: "#f5a623", cx: padL + plotW * 0.72 },
   ];
   const barW = 84;
@@ -346,6 +365,89 @@ function drawRootChart(d) {
   });
 
   // 显著性横线与标注
+  const topY = padT + 6;
+  const x1 = groups[0].cx, x2 = groups[1].cx;
+  ctx.strokeStyle = "#e8eef2"; ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.moveTo(x1, topY); ctx.lineTo(x2, topY); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x1, topY); ctx.lineTo(x1, topY + 6); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x2, topY); ctx.lineTo(x2, topY + 6); ctx.stroke();
+  ctx.fillStyle = "#e8eef2"; ctx.textAlign = "center"; ctx.font = "bold 14px sans-serif";
+  const pTxt = s.p == null ? "" : `p=${s.p}`;
+  ctx.fillText(`${s.sig}${pTxt ? "  " + pTxt : ""}`, (x1 + x2) / 2, topY - 8);
+}
+
+// —— 叶面积组间统计图（Canvas 手绘，均值±SD、散点 + Welch t 检验标注）—— //
+function drawLeafChart(d) {
+  const cv = $("leafChart");
+  if (!cv) return;
+  const ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  const nameL = $("condL").value, nameR = $("condR").value;
+  const s = d.leafStats;
+
+  if (!s || (s.L.n === 0 && s.R.n === 0)) {
+    ctx.fillStyle = "#9db2bf"; ctx.font = "13px sans-serif"; ctx.textAlign = "center";
+    ctx.fillText("暂无两组叶面积数据", W / 2, H / 2);
+    return;
+  }
+
+  const padL = 66, padR = 24, padT = 40, padB = 52;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const baseY = padT + plotH;
+  const yMax = Math.max(s.L.mean + s.L.std, s.R.mean + s.R.std, 1) * 1.18;
+  const yToPx = v => baseY - v / yMax * plotH;
+
+  ctx.strokeStyle = "#2c3945"; ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(padL, padT); ctx.lineTo(padL, baseY); ctx.lineTo(W - padR, baseY);
+  ctx.stroke();
+
+  ctx.fillStyle = "#9db2bf"; ctx.font = "11px sans-serif"; ctx.textAlign = "right";
+  for (let k = 0; k <= 2; k++) {
+    const v = yMax * k / 2, y = yToPx(v);
+    ctx.beginPath(); ctx.moveTo(padL - 4, y); ctx.lineTo(padL, y); ctx.stroke();
+    ctx.fillText(v.toFixed(0), padL - 8, y + 4);
+  }
+  ctx.save();
+  ctx.translate(16, padT + plotH / 2); ctx.rotate(-Math.PI / 2);
+  ctx.textAlign = "center"; ctx.fillStyle = "#9db2bf"; ctx.font = "12px sans-serif";
+  ctx.fillText("叶面积 (px)", 0, 0);
+  ctx.restore();
+
+  const groups = [
+    { g: s.L, name: nameL, color: "#14b8a6", cx: padL + plotW * 0.28 },
+    { g: s.R, name: nameR, color: "#f5a623", cx: padL + plotW * 0.72 },
+  ];
+  const barW = 84;
+
+  groups.forEach(gr => {
+    const m = gr.g.mean, sd = gr.g.std;
+    const yTop = yToPx(m);
+    ctx.globalAlpha = 0.85;
+    ctx.fillStyle = gr.color;
+    ctx.fillRect(gr.cx - barW / 2, yTop, barW, baseY - yTop);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = gr.color;
+    ctx.strokeRect(gr.cx - barW / 2, yTop, barW, baseY - yTop);
+    const yHi = yToPx(m + sd), yLo = yToPx(Math.max(0, m - sd));
+    ctx.strokeStyle = "#e8eef2"; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(gr.cx, yHi); ctx.lineTo(gr.cx, yLo); ctx.stroke();
+    const cap = 11;
+    ctx.beginPath(); ctx.moveTo(gr.cx - cap, yHi); ctx.lineTo(gr.cx + cap, yHi); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(gr.cx - cap, yLo); ctx.lineTo(gr.cx + cap, yLo); ctx.stroke();
+    gr.g.values.forEach((v, i) => {
+      const off = ((i * 37) % 21 - 10) * 1.7;
+      ctx.fillStyle = "rgba(255,255,255,.85)";
+      ctx.beginPath(); ctx.arc(gr.cx + off, yToPx(v), 4.5, 0, Math.PI * 2); ctx.fill();
+    });
+    ctx.fillStyle = "#e8eef2"; ctx.textAlign = "center"; ctx.font = "12px sans-serif";
+    ctx.fillText(`${m} ± ${sd}`, gr.cx, yHi - 10);
+    ctx.fillStyle = "#9db2bf"; ctx.font = "12px sans-serif";
+    ctx.fillText(`${gr.name} (n=${gr.g.n})`, gr.cx, baseY + 22);
+  });
+
+  // 显著性横线与标注（Welch 双侧 t 检验）
   const topY = padT + 6;
   const x1 = groups[0].cx, x2 = groups[1].cx;
   ctx.strokeStyle = "#e8eef2"; ctx.lineWidth = 1.2;
@@ -431,9 +533,17 @@ $("dlXlsx").onclick = () => {
 
 $("dlChart").onclick = () => {
   if (!lastResult) return;
+  const r = $("rootChart"), l = $("leafChart");
+  const out = document.createElement("canvas");
+  out.width = r.width;
+  out.height = r.height + (l ? l.height + 14 : 0);
+  const c = out.getContext("2d");
+  c.fillStyle = "#0d1a18"; c.fillRect(0, 0, out.width, out.height);
+  c.drawImage(r, 0, 0);
+  if (l) c.drawImage(l, 0, r.height + 14);
   const a = document.createElement("a");
-  a.href = $("rootChart").toDataURL("image/png");
-  a.download = "root_length_comparison.png";
+  a.href = out.toDataURL("image/png");
+  a.download = "comparison_charts.png";
   a.click();
 };
 
@@ -454,20 +564,16 @@ function exportXlsx(d) {
     { wch: 10 }, { wch: 11 }, { wch: 11 }, { wch: 11 }, { wch: 11 }, { wch: 8 }];
   XLSX.utils.book_append_sheet(wb, ws1, "单株明细");
 
-  // Sheet2 分组汇总
+  // Sheet2 分组汇总（组间比较仅主根长；其余指标见单株明细）
   const L = d.summary.L, R = d.summary.R;
   const metricRows = [
     ["指标", `${nameL}均值`, `${nameL}标准差`, `${nameR}均值`, `${nameR}标准差`, `${nameR}/${nameL}`],
-    ["株高(px)", L.height_px, L.height_px_std, R.height_px, R.height_px_std, pct(R.height_px, L.height_px)],
-    ["根长(px)", L.root_length_px, L.root_length_px_std, R.root_length_px, R.root_length_px_std, pct(R.root_length_px, L.root_length_px)],
-    ["叶面积(px)", L.leaf_area_px, L.leaf_area_px_std, R.leaf_area_px, R.leaf_area_px_std, pct(R.leaf_area_px, L.leaf_area_px)],
-    ["根面积(px)", L.root_area_px, L.root_area_px_std, R.root_area_px, R.root_area_px_std, pct(R.root_area_px, L.root_area_px)],
-    ["平均叶块数", L.mean_leaf_count, "-", R.mean_leaf_count, "-", "-"],
+    ["主根长(px)", L.root_length_px, L.root_length_px_std, R.root_length_px, R.root_length_px_std, pct(R.root_length_px, L.root_length_px)],
   ];
-  // 根长组间显著性检验
+  // 主根长组间显著性检验（Welch t 检验，双侧）
   const st = d.stats;
   metricRows.push([]);
-  metricRows.push(["根长组间检验", st.method]);
+  metricRows.push(["主根长组间检验", st.method]);
   metricRows.push(["t 值", st.t, "自由度 df", st.df]);
   metricRows.push(["p 值", st.p, "显著性", st.sig]);
   const ws2 = XLSX.utils.aoa_to_sheet(metricRows);
@@ -605,6 +711,14 @@ function bindViewControls() {
   const panel = $("layerPanel"), toggle = $("panelToggle");
   if (window.matchMedia("(max-width:600px)").matches) panel.classList.add("collapsed");
   toggle.onclick = () => panel.classList.toggle("collapsed");
+
+  // 主图折叠：收起图像区，给下方统计/明细留出空间
+  const stagePanel = $("imagePanel"), stageTog = $("stageToggle");
+  stageTog.onclick = () => {
+    const c = stagePanel.classList.toggle("collapsed");
+    $("stageToggleLabel").textContent = c ? "展开主图" : "折叠主图";
+    if (!c) setTimeout(fitView, 0);
+  };
 }
 
 // —— 启动 —— //
